@@ -23,7 +23,7 @@
 #   & thor.ps1 hold  [gpu|editor|build] -By <who> [-For 'what'] [-HolderPid <pid>] [-NoQuiet] [-TimeoutMin 30] (+ quiet's switches)
 #   thor.ps1 quiet   [-By <who>] [-Wait] [-TimeoutMin 30] [-SettleSec 20] [-MaxVramGB 3.5] [-MaxUtil 50] [-AllowEditor] [-AllowBuild]
 #   thor.ps1 watch   [-Every 5] [-NoCop] [-Plain] [-Once] [-NoToast] [-Frame -Cols 150 -Rows 50] [-Fixture <demo.json>]
-#   thor.ps1 cop     [-Every 5] [-Once] [-Toast] [-CopDryRun] [-CopLenient] [-CopWait] [-CopMatch <regex>] [-ReapAfterMin 10]
+#   thor.ps1 cop     [-Every 5] [-Once] [-Toast] [-CopDryRun] [-CopLenient] [-CopWait] [-CopMatch <regex>] [-ReapAfterMin 10] [-ReleaseIdleMin 20]
 #
 # State lives in -Dir (default $env:THOR_DIR, else %ProgramData%\ThorTraffic): leases\<name>.json, queue\<name>.json,
 # jobs\<id>.json and lease.log. Every change happens under one named mutex, so two takes can never both win. A finished job's
@@ -119,8 +119,9 @@
 #   - it releases abandoned leases. A lease past its estimate with nothing of its kind running (editor: an editor or commandlet;
 #     build: UBT, UAT or a commandlet; gpu: a game, packaged run, local LLM or image generation, or the card over -MaxUtil; any
 #     lease: the command run started) gets idleSince on its file. Still idle after -ReapAfterMin (10) with someone in its queue,
-#     it goes: reap in lease.log, a toast and, with -ScratchDir, a note in <ScratchDir>\<who>\THOR_COP.txt, <who> being its -By root. A renew clears the
-#     mark and -ReapAfterMin 0 turns this off. Anything on the box counts as use, whoever's it is, so this errs toward keeping a lease;
+#     it goes: reap in lease.log, a toast and, with -ScratchDir, a note in <ScratchDir>\<who>\THOR_COP.txt, <who> being its -By root. With nobody
+#     waiting it is warned once at -ReapAfterMin (idle-warn in lease.log and a note) and released at -ReleaseIdleMin (20) idle. A renew clears the
+#     mark; -ReapAfterMin 0 turns all of this off and -ReleaseIdleMin 0 keeps idle leases nobody is waiting for. Anything on the box counts as use, whoever's it is, so this errs toward keeping a lease;
 #   - it caps overruns, because the reaper leaves a working job alone. A gpu job's cap falls 2 x its estimate + 5 min after it took the lease. A live gpu lease held by a dispatched
 #     job, past its cap, with someone in its queue (the job's own lane counts), is stopped the way job -Cancel stops one: state overrun, job-overrun in lease.log, a toast and,
 #     with -ScratchDir, a note. Small overruns are left alone, and with nobody waiting nothing happens until someone does. A commandlet or an editor anywhere in the job's tree
@@ -196,6 +197,7 @@ param(
     [switch]$Quiet,
     [double]$ParkWarnMin = 15,
     [double]$ReapAfterMin = 10,
+    [double]$ReleaseIdleMin = 20,
     [int]$Every = 5,
     [int]$LogLines = 10,
     [double]$Days = 14,
@@ -1463,13 +1465,17 @@ function Reap-Pass($Procs, $Leases) {
         $idle = (To-Utc $L.eta) -lt $now -and -not (Lease-Busy $n $L $Procs)
         if (-not $idle -and -not $L.idleSince) { continue }
         $waiting = Waiting-Count (Live-Queue $n ([string]$L.by))
-        if ($idle -and $L.idleSince -and $waiting -and ($now - (To-Utc $L.idleSince)).TotalMinutes -ge $ReapAfterMin) {
-            $why = "past its estimate since $(Local-Hm $L.eta), nothing running since $(Local-Hm $L.idleSince), $waiting waiting"
+        $idleMin = if ($idle -and $L.idleSince) { ($now - (To-Utc $L.idleSince)).TotalMinutes } else { 0 }
+        # Release: -ReapAfterMin idle with someone waiting, or -ReleaseIdleMin idle with nobody waiting (0 keeps those).
+        $byQueue = $waiting -and $idleMin -ge $ReapAfterMin
+        $byIdle = -not $waiting -and $ReleaseIdleMin -gt 0 -and $idleMin -ge $ReleaseIdleMin
+        if ($idle -and $L.idleSince -and ($byQueue -or $byIdle)) {
+            $why = "past its estimate since $(Local-Hm $L.eta), nothing running since $(Local-Hm $L.idleSince), " + $(if ($byQueue) { "$waiting waiting" } else { "idle $([int]$idleMin) min with nobody waiting" })
             if ($CopDryRun) { Say "would release $n from $($L.by): $why" Yellow; continue }
             $gone = With-Lock {
                 $cur = Read-Lease $n
                 if (-not $cur -or $cur.by -ne $L.by -or [string]$cur.taken -ne [string]$L.taken -or -not $cur.idleSince) { return $false }
-                if (-not (Waiting-Count (Live-Queue $n ([string]$L.by)))) { return $false }   # the waiter may have gone since the look
+                if (-not (Waiting-Count (Live-Queue $n ([string]$L.by))) -and -not ($ReleaseIdleMin -gt 0 -and $idleMin -ge $ReleaseIdleMin)) { return $false }   # the waiter may have gone since the look
                 Remove-Lease $n; Log-Line "reap $n $($L.by) ($why)"; return $true
             }
             if (-not $gone) { continue }
@@ -1477,12 +1483,25 @@ function Reap-Pass($Procs, $Leases) {
             Cop-Note ([string]$L.by) "released your $n lease: $why.`r`n[THOR COP] A lease covers the work, not the session. Take it again when the next step is ready, or renew -EstMin if the step is still going."
             continue
         }
+        # Warn once at -ReapAfterMin idle when nobody waits yet: the release follows at -ReleaseIdleMin unless the holder renews or runs something.
+        if (-not $CopDryRun -and $idle -and $L.idleSince -and -not $L.idleWarned -and $ReleaseIdleMin -gt 0 -and $idleMin -ge $ReapAfterMin) {
+            $warned = With-Lock {
+                $cur = Read-Lease $n
+                if (-not $cur -or $cur.by -ne $L.by -or [string]$cur.taken -ne [string]$L.taken -or $cur.idleWarned) { return $false }
+                $cur | Add-Member -NotePropertyName idleWarned -NotePropertyValue (Iso $now) -Force; Write-Lease $n $cur
+                Log-Line "idle-warn $n $($L.by) (nothing running since $(Local-Hm $L.idleSince); released at $([int]$ReleaseIdleMin) min idle)"; return $true
+            }
+            if ($warned) { Cop-Note ([string]$L.by) "your $n lease has been idle $([int]$idleMin) min. The cop releases it at $([int]$ReleaseIdleMin) min idle: renew -EstMin <n> if the step is still going, or release it now." }
+            continue
+        }
         if ($CopDryRun -or $idle -eq [bool]$L.idleSince) { continue }
         # The mark goes on the lease file, so it survives a cop restart and status can show it. A renew writes a new lease, which clears it.
         With-Lock {
             $cur = Read-Lease $n
             if ($cur -and $cur.by -eq $L.by -and [string]$cur.taken -eq [string]$L.taken) {
-                $cur | Add-Member -NotePropertyName idleSince -NotePropertyValue $(if ($idle) { Iso $now } else { $null }) -Force; Write-Lease $n $cur
+                $cur | Add-Member -NotePropertyName idleSince -NotePropertyValue $(if ($idle) { Iso $now } else { $null }) -Force
+                if (-not $idle -and $cur.PSObject.Properties['idleWarned']) { $cur.PSObject.Properties.Remove('idleWarned') }   # busy again: the next idle spell warns again
+                Write-Lease $n $cur
             }
         } | Out-Null
     }
@@ -1990,7 +2009,7 @@ function Sink-Pass {
         if ($ev.event -in @('cop-kill', 'strike') -and $ev.by -match '^\d+$' -and $ev.text -match '^(\S+)\s*(.*)$') { $ev.pid = $ev.by; $ev.by = $Matches[1]; $ev.text = $Matches[2] }
         foreach ($h in $Hooks) { if ($ev.event -match [string]$h.on) { Run-Hook $h $ev; $n++ } }
         if ($wh -and (-not $env:THOR_WEBHOOK_ON -or $ev.event -match $env:THOR_WEBHOOK_ON)) { Post-Hook $wh $ev; $n++ }
-        if ($Toast -and ($ev.event -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|park-long)' -or $ln -match ' forced')) { $toasts += Short "$($ev.event) $($ev.lease) $($ev.by) $($ev.text)" 160 }
+        if ($Toast -and ($ev.event -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long)' -or $ln -match ' forced')) { $toasts += Short "$($ev.event) $($ev.lease) $($ev.by) $($ev.text)" 160 }
     }
     if ($toasts.Count) {
         $title = if ($toasts.Count -gt 1) { "THOR traffic: $($toasts.Count) changes" } else { 'THOR traffic' }
@@ -2443,7 +2462,7 @@ function Watch-Alerts($M) {
             if ($cmp -eq 0 -and $al.logSeen -and $al.logSeen.Contains($ln)) { continue }
             if ($cmp -gt 0) { $al.logAt = $ts; $al.logSeen = New-Object 'Collections.Generic.HashSet[string]' }
             [void]$al.logSeen.Add($ln)
-            if ($vb -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|park-long)' -or $ln -match ' forced') { $ev.Add((Short ("$vb " + ($ln -replace '^\S+ \S+ ', '')) 160)) }
+            if ($vb -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long)' -or $ln -match ' forced') { $ev.Add((Short ("$vb " + ($ln -replace '^\S+ \S+ ', '')) 160)) }
         }
     }
     # runs no lease covers

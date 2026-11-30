@@ -283,6 +283,19 @@ try {
     Check 'and it goes as soon as someone waits' (-not (L gpu))
     TL unqueue gpu -By rw3 | Out-Null
 
+    New-Item -ItemType Directory -Force (Join-Path $scr 'ri') | Out-Null
+    Stale gpu ri; Cop @fast; Start-Sleep 2; Cop @fast
+    Check 'nobody waiting: the holder is warned once' ((LogText) -match 'idle-warn gpu ri ' -and (Get-Content (Join-Path $scr 'ri\THOR_COP.txt') -Raw) -match 'idle 0 min|lease has been idle')
+    Cop @fast
+    Check 'the warning is not repeated' (([regex]::Matches((LogText), 'idle-warn gpu ri ')).Count -eq 1)
+    Check 'and the lease stays until -ReleaseIdleMin' ((L gpu).by -eq 'ri')
+    Cop -ReapAfterMin 0.01 -ReleaseIdleMin 0.01
+    Check 'idle past -ReleaseIdleMin with nobody waiting: released' (-not (L gpu) -and (LogText) -match 'reap gpu ri .*nobody waiting')
+
+    Stale gpu rk; Cop -ReapAfterMin 0.01 -ReleaseIdleMin 0; Start-Sleep 2; Cop -ReapAfterMin 0.01 -ReleaseIdleMin 0
+    Check '-ReleaseIdleMin 0 keeps it and does not warn' ((L gpu).by -eq 'rk' -and (LogText) -notmatch 'idle-warn gpu rk ')
+    TL release gpu -By rk | Out-Null
+
     Procs '[{"kind":"game","cpp":false,"pid":999991,"name":"UnrealEditor.exe","cmd":"x","full":"UnrealEditor.exe Other.uproject -game","started":"2026-01-01T00:00:00Z"}]'
     Stale gpu rd; Waiter gpu rw4; Cop @fast; Start-Sleep 2; Cop @fast
     Check 'a game on the box: gpu lease not reaped' ((L gpu).by -eq 'rd')
