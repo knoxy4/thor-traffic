@@ -14,6 +14,8 @@ $stub = @'
 # ---- test stubs ----
 function Get-Gpu([int]$Samples = 3) { $v = ([IO.File]::ReadAllText((Join-Path $Dir 'fake_gpu.txt'))).Trim() -split ','; [pscustomobject]@{ usedMB = [int]$v[0]; totalMB = 12288; util = [int]$v[1] } }
 function Get-Procs { $script:ParentOf = @{}; $script:Info = @{}; $f = Join-Path $Dir 'fake_procs.json'; if (Test-Path $f) { $o = [IO.File]::ReadAllText($f) | ConvertFrom-Json; return @($o) }; return @() }
+function Proc-Cpu([int]$ProcId) { $f = Join-Path $Dir 'fake_procs.json'; if (-not (Test-Path $f)) { return $null }; $p = @([IO.File]::ReadAllText($f) | ConvertFrom-Json) | Where-Object { $_.pid -eq $ProcId } | Select-Object -First 1; if ($p -and $null -ne $p.cpuSec) { return [double]$p.cpuSec }; return $null }
+$cs = Join-Path $Dir 'fake_cpuseen.json'; if (Test-Path $cs) { foreach ($s in @([IO.File]::ReadAllText($cs) | ConvertFrom-Json)) { $script:CpuSeen["$($s.pid)/0"] = @{ cpu = [double]$s.cpu; at = [DateTime]::UtcNow.AddMinutes(-[double]$s.agoMin) } } }
 if ($script:BoundKeys -notcontains 'SettleSec') { $SettleSec = 3 }
 if ($script:BoundKeys -notcontains 'ParkWarnMin') { $ParkWarnMin = 0.1 }
 if ($env:THOR_TEST_PASS) { [void](Dispatch-Pass); exit 0 }
@@ -300,6 +302,23 @@ try {
     Stale gpu rd; Waiter gpu rw4; Cop @fast; Start-Sleep 2; Cop @fast
     Check 'a game on the box: gpu lease not reaped' ((L gpu).by -eq 'rd')
     Clear-Up gpu rd rw4; Procs ''
+    # a process of the lease's kind counts only while it burns CPU (-IdleCpuSec in the last -IdleCpuMin)
+    function Seen($Json) { $f = Join-Path $D 'fake_cpuseen.json'; if ($Json) { [IO.File]::WriteAllText($f, $Json) } elseif (Test-Path $f) { Remove-Item $f -Force } }
+    Procs '[{"kind":"game","cpp":false,"pid":999993,"cpuSec":100,"name":"UnrealEditor.exe","cmd":"x","full":"UnrealEditor.exe Other.uproject -game","started":"2026-01-01T00:00:00Z"}]'
+    Seen '[{"pid":999993,"cpu":99.5,"agoMin":30}]'
+    Stale gpu ru; Waiter gpu rw5; Cop @fast; Start-Sleep 2; Cop @fast
+    Check 'a game alive but idle (no CPU for 30 min): gpu lease reaped' (-not (L gpu))
+    TL unqueue gpu -By rw5 | Out-Null
+    Seen '[{"pid":999993,"cpu":90,"agoMin":30}]'
+    Stale gpu rv; Waiter gpu rw6; Cop @fast; Start-Sleep 2; Cop @fast
+    Check 'a game burning CPU: gpu lease not reaped' ((L gpu).by -eq 'rv')
+    Clear-Up gpu rv rw6
+    Seen '[{"pid":999993,"cpu":100,"agoMin":2}]'
+    Stale gpu rx; Waiter gpu rw7; Cop @fast; Start-Sleep 2; Cop @fast
+    Check 'quiet for less than -IdleCpuMin: not reaped' ((L gpu).by -eq 'rx')
+    Cop @fast -IdleCpuMin 1; Start-Sleep 2; Cop @fast -IdleCpuMin 1
+    Check 'and a shorter -IdleCpuMin lets it go' (-not (L gpu))
+    TL unqueue gpu -By rw7 | Out-Null; Seen ''; Procs ''
 
     $llm = '[{"kind":"llm","cpp":false,"idle":IDLE,"pid":999992,"name":"ollama.exe","cmd":"x","full":"ollama.exe runner","started":"2026-01-01T00:00:00Z"}]'
     Procs ($llm.Replace('IDLE', 'false'))
