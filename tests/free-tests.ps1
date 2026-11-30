@@ -80,6 +80,15 @@ try {
     $rc = T free -By pt -Exe cmd.exe -ArgList '/c exit 7 --thor-free=webtest'
     $log = Get-Content -LiteralPath (Join-Path $D 'lease.log') -Raw
     Check 'free runs it and returns its exit code' ($rc -eq 7 -and $log -match 'free webtest pt pid \d+' -and $log -match 'free-done webtest pt pid \d+ exit 7')
+    # Another writer holding lease.log (AppendAllText shares it for reading only) delays the log line; it doesn't kill the run.
+    $script:D = New-Dir 'logbusy'
+    $lh = [IO.File]::Open((Join-Path $D 'lease.log'), 'Append', 'Write', 'Read')
+    $bj = Start-Job -ScriptBlock { param($s, $t, $d, $p) $env:THOR_PROFILE = $p; & $s -NoProfile -ExecutionPolicy Bypass -File $t free -By pt -Exe cmd.exe -ArgList '/c exit 5 --thor-free=webtest' -Dir $d *>&1 | Out-Null; $LASTEXITCODE } -ArgumentList $Shell, $thor, $D, $prof
+    Start-Sleep -Milliseconds 3000; $lh.Dispose()
+    $rc = $bj | Wait-Job -Timeout 60 | Receive-Job; $bj | Remove-Job -Force
+    $log = Get-Content -LiteralPath (Join-Path $D 'lease.log') -Raw; $script:out = "rc $rc; log: $log"
+    Check 'a busy lease.log is waited out: the run ends with its own exit code and is logged' ($rc -eq 5 -and $log -match 'free webtest pt pid \d+' -and $log -match 'free-done webtest pt pid \d+ exit 5')
+    $script:D = New-Dir 'free2'
     Put-Lease 'gpu' $true
     $rc = T free -By pt -Exe cmd.exe -ArgList '/c exit 0 --thor-free=webtest' -TimeoutMin 0.1
     Check 'free gives up behind timed work, nothing started (exit 3)' ($rc -eq 3 -and $out -match 'nothing started')
