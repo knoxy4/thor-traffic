@@ -23,7 +23,7 @@
 #   & thor.ps1 hold  [gpu|editor|build] -By <who> [-For 'what'] [-HolderPid <pid>] [-NoQuiet] [-TimeoutMin 30] (+ quiet's switches)
 #   thor.ps1 quiet   [-By <who>] [-Wait] [-TimeoutMin 30] [-SettleSec 20] [-MaxVramGB 3.5] [-MaxUtil 50] [-AllowEditor] [-AllowBuild]
 #   thor.ps1 watch   [-Every 5] [-NoCop] [-Plain] [-Once] [-NoToast] [-Frame -Cols 150 -Rows 50] [-Fixture <demo.json>]
-#   thor.ps1 cop     [-Every 5] [-Once] [-Toast] [-CopDryRun] [-CopLenient] [-CopWait] [-CopMatch <regex>] [-ReapAfterMin 10] [-ReleaseIdleMin 20]
+#   thor.ps1 cop     [-Every 5] [-Once] [-Toast] [-CopDryRun] [-CopLenient] [-CopWait] [-CopMatch <regex>] [-ReapAfterMin 10] [-ReleaseIdleMin 20] [-IdleCpuSec 2] [-IdleCpuMin 5]
 #
 # State lives in -Dir (default $env:THOR_DIR, else %ProgramData%\ThorTraffic): leases\<name>.json, queue\<name>.json,
 # jobs\<id>.json and lease.log. Every change happens under one named mutex, so two takes can never both win. A finished job's
@@ -121,7 +121,9 @@
 #     lease: the command run started) gets idleSince on its file. Still idle after -ReapAfterMin (10) with someone in its queue,
 #     it goes: reap in lease.log, a toast and, with -ScratchDir, a note in <ScratchDir>\<who>\THOR_COP.txt, <who> being its -By root. With nobody
 #     waiting it is warned once at -ReapAfterMin (idle-warn in lease.log and a note) and released at -ReleaseIdleMin (20) idle. A renew clears the
-#     mark; -ReapAfterMin 0 turns all of this off and -ReleaseIdleMin 0 keeps idle leases nobody is waiting for. Anything on the box counts as use, whoever's it is, so this errs toward keeping a lease;
+#     mark; -ReapAfterMin 0 turns all of this off and -ReleaseIdleMin 0 keeps idle leases nobody is waiting for. A process counts as use only while it works: it has burned at least -IdleCpuSec (2) CPU seconds within the last -IdleCpuMin (5)
+#     minutes, so a commandlet or editor that sits alive doing nothing no longer holds a lease forever (a process whose CPU can't be read counts as use).
+#     Anything else of the lease's kind on the box still counts, whoever's it is, so this errs toward keeping a lease;
 #   - it caps overruns, because the reaper leaves a working job alone. A gpu job's cap falls 2 x its estimate + 5 min after it took the lease. A live gpu lease held by a dispatched
 #     job, past its cap, with someone in its queue (the job's own lane counts), is stopped the way job -Cancel stops one: state overrun, job-overrun in lease.log, a toast and,
 #     with -ScratchDir, a note. Small overruns are left alone, and with nobody waiting nothing happens until someone does. A commandlet or an editor anywhere in the job's tree
@@ -198,6 +200,8 @@ param(
     [double]$ParkWarnMin = 15,
     [double]$ReapAfterMin = 10,
     [double]$ReleaseIdleMin = 20,
+    [double]$IdleCpuSec = 2,
+    [double]$IdleCpuMin = 5,
     [int]$Every = 5,
     [int]$LogLines = 10,
     [double]$Days = 14,
@@ -1290,13 +1294,14 @@ function Get-Procs {
         # Demo/test replay: processes from the fixture, start times relative to now (agoSec).
         $fx = Read-Fixture
         $all = @($fx.procs | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ ProcessId = [int]$_.pid; ParentProcessId = [int]$_.ppid; Name = [string]$_.name
-                    CommandLine = [string]$_.cmd; CreationDate = (Get-Date).AddSeconds(-[double]$_.agoSec) } })
+                    CommandLine = [string]$_.cmd; CreationDate = (Get-Date).AddSeconds(-[double]$_.agoSec); CpuSec = $(if ($null -ne $_.cpuSec) { [double]$_.cpuSec } else { $null }) } })
     } else { $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine, CreationDate }
     $script:ParentOf = @{}; $script:Info = @{}
     foreach ($p in $all) {
         $script:ParentOf[[int]$p.ProcessId] = [int]$p.ParentProcessId
         $script:Info[[int]$p.ProcessId] = @{ name = [string]$p.Name; cmd = [string]$p.CommandLine; parent = [int]$p.ParentProcessId
-            started = $(if ($p.CreationDate) { ([DateTime]$p.CreationDate).ToUniversalTime() } else { [DateTime]::MinValue }) }
+            started = $(if ($p.CreationDate) { ([DateTime]$p.CreationDate).ToUniversalTime() } else { [DateTime]::MinValue })
+            cpu = $(if ($Fixture -and $p.PSObject.Properties['CpuSec']) { $p.CpuSec } else { $null }) }
     }
     $out = foreach ($p in $all) {
         $n = [string]$p.Name; $c = [string]$p.CommandLine; $k = $null; $cpp = $false
@@ -1440,12 +1445,40 @@ function Wait-Lease([string]$Name, [int]$Min, [int]$TiePid, [DateTime]$Deadline,
         }
     }
 }
+$script:CpuSeen = @{}
+function Proc-Cpu([int]$ProcId) {
+    # CPU seconds a process has used so far, or $null when it can't be read (gone, or no access).
+    if ($Fixture) { $i = $script:Info[$ProcId]; if ($i -and $null -ne $i.cpu) { return [double]$i.cpu }; return $null }
+    $gp = Get-Process -Id $ProcId -ErrorAction SilentlyContinue
+    if (-not $gp) { return $null }
+    try { return [double]$gp.TotalProcessorTime.TotalSeconds } catch { return $null }
+}
+function Proc-Working([int]$ProcId) {
+    # Is this process doing work, not just alive? True when it burned -IdleCpuSec CPU seconds within the last -IdleCpuMin
+    # minutes, when it is new to the cop, or when its CPU can't be read (a false yes only keeps a lease a while longer).
+    # -IdleCpuMin 0 turns the test off: alive counts as working, as before.
+    if ($IdleCpuMin -le 0) { return $true }
+    $cpu = Proc-Cpu $ProcId
+    if ($null -eq $cpu) { return $true }
+    $st = if ($script:Info[$ProcId]) { ([DateTime]$script:Info[$ProcId].started).Ticks } else { 0 }
+    $key = "$ProcId/$st"; $now = [DateTime]::UtcNow; $seen = $script:CpuSeen[$key]
+    if (-not $seen -or $cpu - $seen.cpu -ge $IdleCpuSec -or $cpu -lt $seen.cpu) { $script:CpuSeen[$key] = @{ cpu = $cpu; at = $now }; return $true }
+    return ($now - $seen.at).TotalMinutes -lt $IdleCpuMin
+}
+function Tree-Working([int]$Root, [hashtable]$Seen = @{}) {
+    # The process or anything it started (by parent pid, from the last Get-Procs) is working. $Seen stops a loop on a reused pid.
+    if ($Seen[$Root]) { return $false }; $Seen[$Root] = 1
+    if (Proc-Working $Root) { return $true }
+    foreach ($k in @($script:ParentOf.Keys)) { if ($script:ParentOf[$k] -eq $Root -and (Tree-Working $k $Seen)) { return $true } }
+    return $false
+}
 function Lease-Busy([string]$Name, $L, $Procs) {
-    # Is anything using this lease? A command it started, or anything of its kind on the box, whoever's it is: a false yes only keeps a lease a while longer.
-    if ($L.childPid -and (Get-Process -Id ([int]$L.childPid) -ErrorAction SilentlyContinue)) { return $true }
+    # Is anything using this lease? A command it started, or anything of its kind on the box, whoever's it is, as long as it
+    # is working (Proc-Working: CPU moved in the last -IdleCpuMin). A false yes only keeps a lease a while longer.
+    if ($L.childPid -and (Get-Process -Id ([int]$L.childPid) -ErrorAction SilentlyContinue) -and (Tree-Working ([int]$L.childPid))) { return $true }
     $lt = $Traits.leases[$Name]
     if (-not $lt) { return $true }
-    if (@($Procs | Where-Object { -not $_.idle -and ($_.kind -in $lt.busy -or ($_.kind -in $lt.busyCpp -and $_.cpp)) }).Count) { return $true }
+    if (@($Procs | Where-Object { -not $_.idle -and ($_.kind -in $lt.busy -or ($_.kind -in $lt.busyCpp -and $_.cpp)) -and (Proc-Working $_.pid) }).Count) { return $true }
     if ($lt.card) { $card = Get-Gpu; return (-not $card) -or $card.util -gt $MaxUtil }
     return $false
 }

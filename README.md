@@ -120,6 +120,9 @@ flowchart LR
   shows it). After 10 minutes with someone in its queue, the cop releases it, logs `reap`, raises a toast and leaves a note
   for the holder. With nobody waiting, the cop warns the holder at 10 idle minutes (`idle-warn` and a note) and releases it
   at 20 (`-ReleaseIdleMin`). A running job is never released, and neither is a lease whose kind of work is running anywhere on the box.
+  "Running" means working: a process counts only while it burns CPU (at least `-IdleCpuSec` seconds in the last
+  `-IdleCpuMin` minutes), so a commandlet or editor left open and doing nothing no longer holds a lease forever.
+  A process whose CPU can't be read still counts.
 - **Every lease has a cap: 2 x its estimate + 5 minutes.** A `gpu` job past it, with someone queued, is stopped like `job -Cancel`
   (state `overrun`). It loses only itself: its other queued jobs each take their turn and their own cap. A commandlet or an editor
   in the job's tree writes assets, so it's never stopped: it only logs `over-cap` and raises a toast. `renew -EstMin <n>` moves the
@@ -264,6 +267,8 @@ line, `check` says `wait` (exit 3) and `free` waits before it starts anything. A
 | `THOR_MUTEX` | `ThorTraffic` | the base of the named mutexes (`Global\<base>_lease`, `_cop`, `_board`). Everything on one state folder must use the same one; a job carries it to its runner. Change it only to share a lock with another copy of the tool on the same folder |
 | `-ReapAfterMin` | `10` | minutes a lease stays idle past its estimate, with someone waiting, before the cop releases it; with nobody waiting, when the cop warns the holder; `0` turns the reaper off |
 | `-ReleaseIdleMin` | `20` | minutes a lease stays idle past its estimate, with nobody waiting, before the cop releases it; `0` keeps such leases |
+| `-IdleCpuSec` | `2` | CPU seconds a process must burn within `-IdleCpuMin` to count as working for the cop |
+| `-IdleCpuMin` | `5` | window for `-IdleCpuSec`; `0` counts any live process as working (the old rule) |
 | `-ParkWarnMin` | `15` | minutes a wait for quiet runs before it logs `park-long`; then hourly |
 
 ## Thor Night wallpaper
