@@ -79,6 +79,23 @@ try {
     [void](T submit editor -By ci -Exe cmd.exe -ArgList "/c exit 0 & rem $ps1" -Fixture $ubtBox @quiet)
     $j2 = Job (LastId)
     Check 'a script named in the arguments is read too' ([string]$j2.state -eq 'queued' -and [string]$j2.gate -match 'OUTPOST write clashes with build')
+    [void](T submit editor -By ci -Exe cmd.exe -ArgList "/c exit 0 & rem D:\data\input.txt $ps1" -Fixture $ubtBox @quiet)
+    $j3 = Job (LastId)
+    Check 'a script after another absolute path is read too' ([string]$j3.state -eq 'queued' -and [string]$j3.gate -match 'OUTPOST write clashes with build')
+
+    # A held job's gate mark is looked at again while someone else holds its lease: a stale mark would hand the lease to
+    # whoever is behind it the moment it frees.
+    $script:D = New-Dir 'stale'
+    [void](T submit build -By ci -Exe cmd.exe -ArgList '/c exit 0 & rem Build.bat C:\Proj\Outpost\Outpost.uproject' -Fixture $editorBox @quiet)
+    $held = LastId
+    [void](T take build -By h -EstMin 5)
+    [void](T submit gpu -By ci2 -Exe cmd.exe -ArgList '/c exit 0' -Fixture $emptyBox @quiet)
+    [void](Wait-Job (LastId) @('done', 'failed'))
+    $q = @((& $Shell -NoProfile -File $thor status -Json -Dir $D | ConvertFrom-Json).queues.build)
+    $script:out = "queue: $($q | ConvertTo-Json -Compress); job gate: $((Job $held).gate)"
+    Check 'the gate mark clears while the lease is held' ([string]$q[0].parked -eq '' -and -not [string](Job $held).gate)
+    [void](T release build -By h)
+    Check 'the freed lease is the held job''s, not the next taker''s' ((T take build -By other -EstMin 5 -NoQueue) -eq 2)
 
     # A .py that only names the editor is asking whether it is up: not gated. The same text in a .ps1 is an editor.
     $script:D = New-Dir 'py'
