@@ -74,6 +74,19 @@ Every message is written for an agent to act on: what's held, by whom, until whe
 come back. Exit codes are machine-readable (`0` ok, `2` held — you're queued, `3` GPU not quiet) and every read verb has `-Json`.
 A job that's waiting says on what: `job` prints `[waits: ...]`, and `job -Json` has it in `waiting`.
 
+Quiet is the bar for timed work only. Work that just needs room on the card, like image generation or a model load,
+shouldn't wait for quiet, or a lease-free browser playtest at 10 % load would hold it up. `status -Json` gives every reason
+the card isn't quiet twice: once as a plain line in `reasons`, and once as an object in `reasonItems`, with `text`,
+`source` (`lease`, `reading`, `vram`, `util` or `process`) and, for a process, its `kind`, `pid` and `free` flag. Gate that
+kind of work on the `gpu` lease plus headroom (`gpu.totalMB - gpu.usedMB`, `gpu.util`), skip items with `free: true`, and
+never match the text: it's written for people and changes with the profile.
+
+```powershell
+$s = .\thor.ps1 status -Json | ConvertFrom-Json
+$blockers = $s.reasonItems | Where-Object { $_.source -eq 'process' -and -not $_.free }
+$roomMB   = $s.gpu.totalMB - $s.gpu.usedMB
+```
+
 ## How it works
 
 ```mermaid
@@ -139,7 +152,9 @@ flowchart LR
   builds; a `-game` run waits for commandlets and builds; the editor waits for builds. The project comes from a `.uproject`
   path or a `<Name>Editor Win64` target in the job's command, or in the script it runs. Two copies of one project in
   different folders are two projects when both sides name the `.uproject` by its full path; a side that gives only the name waits on every copy. A job that shows Unreal but names no
-  project waits on every project. A held job stands aside, `job` shows why (`[gate: ...]`), and lease.log says so once.
+  project waits on every project. A held job stands aside, `job` shows why (`[gate: ...]`), and lease.log says so once. A job waiting for a
+  quiet GPU counts as running for the gate, and it looks at the gate again once quiet settles, so a clash that started
+  during its wait still holds it.
   `submit -NoGate` skips it. Plain `take`, `run` and `hold` are never gated.
 
 ## Leases at a glance
@@ -257,7 +272,7 @@ line, `check` says `wait` (exit 3) and `free` waits before it starts anything. A
 A box's settings can live in `%USERPROFILE%\.thor\config.json` instead of a wrapper script that sets variables, so every caller runs `thor.ps1` directly:
 
 ```json
-{ "dir": "D:\thor-state", "profile": "profile.json", "mutex": "ThorTraffic", "jobDays": 0 }
+{ "dir": "D:\\thor-state", "profile": "profile.json", "mutex": "ThorTraffic", "jobDays": 0 }
 ```
 
 Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`, `trafficScript`. Each one stands in for its variable below. A variable that is set wins over the file, and a flag wins over both. Relative paths are read from the config's folder. `THOR_CONFIG` names another file, and `none` skips it. An unknown key stops the tool.
@@ -341,7 +356,7 @@ covered by the repo's MIT license.
 ## Tests
 
 ```powershell
-pwsh .\tests\run-tests.ps1     # 339 end-to-end checks in a throwaway state folder, about 15 min; no GPU needed
+pwsh .\tests\run-tests.ps1     # 445 end-to-end checks in a throwaway state folder, about 15 min; no GPU needed
 ```
 
 CI runs the same suite on `windows-latest`. It includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
