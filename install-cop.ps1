@@ -13,7 +13,11 @@ function Cop-Procs {
         Where-Object { $_.CommandLine -match 'thor\.ps1"?\s+(cop|watch)(\s|$)' })
 }
 function Cop-Held {
-    $mb = if ($env:THOR_MUTEX -match '^[A-Za-z0-9_.-]{1,40}$') { $env:THOR_MUTEX } else { 'ThorTraffic' }   # thor.ps1's mutex base
+    # thor.ps1's mutex base: THOR_MUTEX, else the machine config's (header: Machine config), else the default.
+    $mb = [string]$env:THOR_MUTEX
+    $cfg = if ($env:THOR_CONFIG) { $env:THOR_CONFIG } else { Join-Path $env:USERPROFILE '.thor\config.json' }
+    if (-not $mb -and $cfg -ne 'none' -and (Test-Path -LiteralPath $cfg)) { try { $mb = [string]([IO.File]::ReadAllText($cfg) | ConvertFrom-Json).mutex } catch {} }
+    if ($mb -notmatch '^[A-Za-z0-9_.-]{1,40}$') { $mb = 'ThorTraffic' }
     $m = New-Object Threading.Mutex($false, "Global\$($mb)_cop")
     try { $free = $m.WaitOne(0) } catch { $free = $true }   # abandoned (its cop was killed) = free, and ours after the exception
     if ($free) { try { $m.ReleaseMutex() } catch {} }
