@@ -92,7 +92,9 @@
 # or .py given as -Exe or named by an absolute path in the arguments is read, its first 200 lines, when they alone don't tell),
 # the project from a .uproject path or a "<Name>Editor Win64" target. Two copies of one project in different folders are two
 # projects when both sides name their .uproject by its full path; a side that gives only the name counts as every copy.
-# What runs comes from the box and from jobs already starting or running, so two jobs dispatched a second apart can't both go. A job that shows Unreal but names no project counts as every
+# What runs comes from the box and from jobs already starting or running (a dispatched job still waiting for a quiet GPU
+# included), so two jobs dispatched a second apart can't both go. A job that waited for quiet looks at the gate again before its
+# take, and waits, parked on the gate, while something started meanwhile clashes. A job that shows Unreal but names no project counts as every
 # project, held and holding: name its .uproject, even in a comment in its script, to narrow it. A .py that only names the editor
 # is usually asking whether it is up, so it needs a build, a -game or a -run= to count. Packaged runs load neither file and never
 # clash, and a job with no sign of Unreal is never held. A held job keeps its queue place but stands aside (see Standing aside),
@@ -724,8 +726,14 @@ function Under-Lease($L) {
     # True when this process runs under a live lease's own process (its pid or its child): a build or a launcher the holder
     # started, asking for the lease its parent already holds. Waiting for it would wait on its own parent forever.
     if (-not $L) { return $false }
+    # The pid and child pid count only while their start stamps match: a pid reused by one of this process's ancestors after the
+    # holder's child ended is not the holder's work.
     $t = My-Tree
-    foreach ($q in @($L.pid, $L.childPid)) { if ($q -and [int]$q -ne 0 -and $t.Contains([int]$q)) { return $true } }
+    foreach ($pair in @(@($L.pid, $L.pidStart), @($L.childPid, $L.childPidStart))) {
+        $q = $pair[0]
+        if (-not $q -or [int]$q -eq 0 -or -not $t.Contains([int]$q)) { continue }
+        if (Pid-Is ([int]$q) ([string]$pair[1])) { return $true }
+    }
     return $false
 }
 function Try-Take([string]$Name, [int]$Min, [int]$TiePid, [bool]$Ready = $true, [bool]$NeedQuiet = $false, [string]$Park = '') {
@@ -1056,8 +1064,10 @@ function Gate-Class([string]$GExe, [string]$GArgs, [string]$GLease) {
     if (-not $cls -and $Traits.gate.leaseClass -and $Traits.gate.leaseClass[$GLease]) { $cls = [string]$Traits.gate.leaseClass[$GLease] }
     return @{ cls = $cls; proj = $proj; path = $path; unnamed = $unnamed }
 }
-function Gate-Running {
-    # What runs now, by project: the box's processes of a gated kind, plus jobs already starting or running.
+function Gate-Running([string]$Exclude = '') {
+    # What runs now, by project: the box's processes of a gated kind, plus jobs already starting or running. A starting job
+    # still waiting for a quiet GPU counts: it was dispatched and starts the moment the GPU settles. -Exclude leaves out one job
+    # (the runner's own second look).
     $out = New-Object Collections.Generic.List[object]
     foreach ($p in $(if ($null -ne $script:GateProcs) { $script:GateProcs } else { Get-Procs })) {
         $c = [string]$Traits.gate.running[[string]$p.kind]
@@ -1067,7 +1077,7 @@ function Gate-Running {
     }
     foreach ($oj in (Recent-Jobs 13)) {
         if ([string]$oj.state -notin @('starting', 'running')) { continue }
-        if ([string]$oj.state -eq 'starting' -and $oj.waiting) { continue }   # still waiting for quiet: it has started nothing
+        if ($Exclude -and [string]$oj.id -eq $Exclude) { continue }
         $g = Gate-Class ([string]$oj.exe) ([string]$oj.args) ([string]$oj.lease)
         if ($g.cls -and ($g.proj -or $g.unnamed)) { $out.Add([pscustomobject]@{ cls = $g.cls; proj = $g.proj; path = $g.path; unnamed = $g.unnamed; what = "job $($oj.runBy)" }) }
     }
@@ -1088,10 +1098,19 @@ function Gate-Reason($J) {
     if ($g.unnamed -or @($hit | Where-Object { $_.unnamed }).Count) { $why += '; a job that names no project counts as every project (name its .uproject in the job or its script, or submit -NoGate)' }
     return $why
 }
+function Gate-Recheck([string]$Id) {
+    # The runner's second look, after its quiet wait and before its take: what started on the box meanwhile may clash.
+    if (-not (Gate-On) -or -not $Id) { return '' }
+    $j = Read-Job $Id
+    if (-not $j) { return '' }
+    $script:GateProcs = $null; $script:GateRun = Gate-Running $Id
+    try { return (Gate-Reason $j) } catch { return '' } finally { $script:GateRun = $null }
+}
 function Gate-Hold([string]$Name, $E) {
     # Under the lease mutex: true while a same-project clash runs. Parks or unparks the job's queue entry and says why once per change.
     $j = Read-Job ([string]$E.job)
     if (-not $j) { return $false }
+    if ([string]$j.state -ne 'queued') { return $false }   # a runner parked on the gate after its quiet wait looks for itself (Gate-Recheck)
     $why = ''
     try { $why = Gate-Reason $j } catch { $why = '' }
     if ([string]$j.gate -ne $why) {
@@ -1421,7 +1440,7 @@ function Wait-Lease([string]$Name, [int]$Min, [int]$TiePid, [DateTime]$Deadline,
     # run's and hold's wait: in the queue until the lease is ours to take; then, if asked, until the GPU has been quiet for
     # SettleSec; only then the take (header: Standing aside). Returns the take, or @{ ok = $false; code; msg; why } at the deadline.
     $script:LockWaitSec = 300
-    $ready = -not $NeedQuiet; $park = ''; $since = $null; $said = [DateTime]::MinValue; $lastMsg = ''; $logged = $false; $parkedAt = $null; $warnAt = $null; $fails = 0
+    $ready = -not $NeedQuiet; $park = ''; $since = $null; $said = [DateTime]::MinValue; $lastMsg = ''; $logged = $false; $parkedAt = $null; $warnAt = $null; $fails = 0; $gateWhy = ''
     while ($true) {
         try {
             if ($JobId) {
@@ -1471,8 +1490,21 @@ function Wait-Lease([string]$Name, [int]$Min, [int]$TiePid, [DateTime]$Deadline,
                     $since = $now; Say "quiet; settling $SettleSec s"
                     if ($JobId) { [void](Set-Job $JobId @{ waiting = '' } @('starting')) }
                 }
-                if ($park) { $park = ''; continue }
-                if (($now - $since).TotalSeconds -ge $SettleSec) { $ready = $true; continue }
+                if ($park -and -not $gateWhy) { $park = ''; continue }
+                if (($now - $since).TotalSeconds -ge $SettleSec) {
+                    # A job dispatched before a quiet wait looks at the project gate again: the dispatch's look is minutes old.
+                    $gw = if ($JobId) { Gate-Recheck $JobId } else { '' }
+                    if (-not $gw) {
+                        if ($gateWhy) { Log-Line "gate $Name $By job $JobId clear"; [void](Set-Job $JobId @{ waiting = '' } @('starting')) }
+                        $gateWhy = ''; $park = ''; $ready = $true; continue
+                    }
+                    if ($gw -ne $gateWhy) {
+                        Say "quiet, but the project gate holds it: $gw" Yellow
+                        Log-Line "gate $Name $By job $JobId waits after its quiet wait: $gw"
+                        [void](Set-Job $JobId @{ waiting = "gate: $gw" } @('starting'))
+                    }
+                    $gateWhy = $gw; $park = 'gate'; $since = $now
+                }
             }
             if ($now -ge $Deadline) { [void](Do-Unqueue $Name); return @{ ok = $false; code = 3; msg = "no quiet GPU within $TimeoutMin min; left the $Name queue, nothing started"; why = "no quiet GPU within $TimeoutMin min" } }
             Start-Sleep -Seconds 2

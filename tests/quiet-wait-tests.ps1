@@ -461,6 +461,23 @@ try {
     Check 'naming one of quiet''s switches asks for quiet' (Until { (E gpu $q6.runBy).parked -eq 'quiet' })
     Tidy $q6.id
 
+    # --- the project gate counts a job still waiting for quiet, and looks again once the GPU settles
+    Noisy; Procs $null
+    $gGame = '/c exit 0 & rem UnrealEditor.exe C:\Proj\Outpost\Outpost.uproject -game'
+    $g1 = Submit gpu -By ga -Exe cmd.exe -ArgList $gGame -For 'game after quiet' -Quiet -AllowBuild -EstMin 1
+    Check 'a gated -game job parks for quiet' (Until { (E gpu $g1.runBy).parked -eq 'quiet' })
+    $g2 = Submit build -By gb -Exe cmd.exe -ArgList '/c exit 0 & rem Build.bat OutpostEditor Win64 -Project=C:\Proj\Outpost\Outpost.uproject' -For 'build beside it' -NoQuiet -EstMin 1
+    Check 'a build of its project waits for the job still waiting for quiet' (Until { Pass; (Job $g2.id).gate -match 'OUTPOST build clashes with game' } 15)
+    Tidy $g2.id
+    Procs '[{"kind":"build","cpp":true,"idle":false,"pid":901,"name":"UnrealBuildTool.exe","cmd":"OutpostEditor Win64","full":"UnrealBuildTool.exe OutpostEditor Win64 Development -Project=C:\Proj\Outpost\Outpost.uproject"}]'
+    Calm
+    Check 'quiet, but a build started meanwhile: the gate holds it' (Until { (Job $g1.id).waiting -match '^gate: ' } 25)
+    Check 'the log says so' ((LogText) -match "gate gpu $([regex]::Escape($g1.runBy)) job $($g1.id) waits after its quiet wait")
+    Check 'it started nothing and holds no lease' ((Job $g1.id).state -eq 'starting' -and -not (Job $g1.id).childPid -and (L gpu).by -ne $g1.runBy)
+    Procs $null
+    Check 'the build gone, it runs' (Until { (Job $g1.id).state -eq 'done' } 30)
+    Check 'and the log says the gate cleared' ((LogText) -match "gate gpu $([regex]::Escape($g1.runBy)) job $($g1.id) clear")
+
     # --- the colour board
     $a2 = Bg run gpu -By a2 -Exe cmd.exe -ArgList $ok -TimeoutMin 1 -SettleSec 3
     [void](Until { (E gpu a2).parked -eq 'quiet' })
