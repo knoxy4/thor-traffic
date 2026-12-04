@@ -469,7 +469,7 @@ try {
     $g2 = Submit build -By gb -Exe cmd.exe -ArgList '/c exit 0 & rem Build.bat OutpostEditor Win64 -Project=C:\Proj\Outpost\Outpost.uproject' -For 'build beside it' -NoQuiet -EstMin 1
     Check 'a build of its project waits for the job still waiting for quiet' (Until { Pass; (Job $g2.id).gate -match 'OUTPOST build clashes with game' } 15)
     Tidy $g2.id
-    Procs '[{"kind":"build","cpp":true,"idle":false,"pid":901,"name":"UnrealBuildTool.exe","cmd":"OutpostEditor Win64","full":"UnrealBuildTool.exe OutpostEditor Win64 Development -Project=C:\Proj\Outpost\Outpost.uproject"}]'
+    Procs '[{"kind":"build","cpp":true,"idle":false,"pid":901,"name":"UnrealBuildTool.exe","cmd":"OutpostEditor Win64","full":"UnrealBuildTool.exe OutpostEditor Win64 Development -Project=C:/Proj/Outpost/Outpost.uproject","started":"2026-01-01T00:00:00Z"}]'
     Calm
     Check 'quiet, but a build started meanwhile: the gate holds it' (Until { (Job $g1.id).waiting -match '^gate: ' } 25)
     Check 'the log says so' ((LogText) -match "gate gpu $([regex]::Escape($g1.runBy)) job $($g1.id) waits after its quiet wait")
