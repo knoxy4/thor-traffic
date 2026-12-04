@@ -101,6 +101,10 @@
 # it asks, with -Quiet or one of quiet's switches, because most gpu work isn't timed. A job on the editor or build lease waits
 # unless -NoQuiet: with an editor open, that is what keeps a build job from failing at the link. Off the gpu lease the wait
 # counts only the other leases' work (editor, commandlet, build), not the card's load, image generation or a local LLM.
+# Quiet is the bar for timed work only. Untimed GPU work that only needs room on the card (image generation, a model load) should
+# not gate on it: status -Json gives reasons as plain lines and as reasonItems, one object a reason with text, source (lease,
+# reading, vram, util, process) and for a process kind, pid and free. Gate on the gpu lease and gpu.totalMB - gpu.usedMB /
+# gpu.util, skip free items, and never match the text: it is for people and changes with the profile.
 #
 # The cop (inside watch unless -NoCop, or alone as `cop`; install-cop.ps1 runs it at logon; one cop at a time):
 #   - stops agent -game and packaged runs that the gpu lease doesn't cover, once they are -CopGraceSec old (45 s). Never
@@ -1319,19 +1323,23 @@ function Get-Leases {
     foreach ($n in $Names) { $l = Read-Lease $n; $h[$n] = [pscustomobject]@{ lease = $l; state = (Lease-State $l) } }
     return $h
 }
-function Quiet-Reasons($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$Lease = '') {
+function Quiet-Items($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$Lease = '') {
+    # What keeps the GPU from being quiet, one object a reason: text (the line quiet gives), source (lease, reading, vram, util
+    # or process), and for a process its kind, pid and free (a lease-free kind: timed work waits for it, other work need not).
     # With -Lease naming a lease other than the card, only the work of the other leases counts (an open editor, a build, a
     # commandlet): a build job waits for the editor, not for image generation, a local LLM or the card's load.
-    $r = New-Object Collections.Generic.List[string]
+    $r = New-Object Collections.Generic.List[object]
+    $item = { param($Text, $Source, $Kind = $null, $ProcId = $null, $Free = $false)
+        $r.Add([pscustomobject][ordered]@{ text = [string]$Text; source = $Source; kind = $Kind; pid = $ProcId; free = [bool]$Free }) }
     $off = $Lease -and $Lease -ne $CardLease
     $offKinds = @(); if ($off) { $offKinds = @($Names | Where-Object { $_ -ne $CardLease } | ForEach-Object { @($Traits.leases[$_].busy) + @($Traits.leases[$_].busyCpp) + @($Traits.leases[$_].covers) } | Where-Object { $_ } | Select-Object -Unique) }
     $g = $Leases[$CardLease]
-    if (-not $off -and $g.state -eq 'live' -and $g.lease.by -ne $By) { $r.Add("gpu lease: $(Describe-Lease $g.lease)") }
+    if (-not $off -and $g.state -eq 'live' -and $g.lease.by -ne $By) { & $item "gpu lease: $(Describe-Lease $g.lease)" 'lease' }
     if (-not $off) {
-        if (-not $Gpu) { $r.Add('nvidia-smi gave no reading') }
+        if (-not $Gpu) { & $item 'nvidia-smi gave no reading' 'reading' }
         else {
-            if ($Gpu.usedMB -gt $MaxVramGB * 1024) { $r.Add(('{0:N1} GB video memory in use (gate {1} GB)' -f ($Gpu.usedMB / 1024), $MaxVramGB)) }
-            if ($Gpu.util -gt $MaxUtil) { $r.Add("GPU $($Gpu.util) % busy (gate $MaxUtil %)") }
+            if ($Gpu.usedMB -gt $MaxVramGB * 1024) { & $item ('{0:N1} GB video memory in use (gate {1} GB)' -f ($Gpu.usedMB / 1024), $MaxVramGB) 'vram' }
+            if ($Gpu.util -gt $MaxUtil) { & $item "GPU $($Gpu.util) % busy (gate $MaxUtil %)" 'util' }
         }
     }
     $allowed = @{ AllowEditor = [bool]$AllowEditor; AllowBuild = [bool]$AllowBuild }
@@ -1341,8 +1349,13 @@ function Quiet-Reasons($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$L
         $kt = $Traits.kinds[[string]$p.kind]
         if (-not $kt -or -not $kt.noise) { continue }
         if ($kt.allow -and $allowed[$kt.allow]) { continue }
-        $r.Add($kt.noise.Replace('{name}', [string]$p.name).Replace('{pid}', [string]$p.pid).Replace('{cmd}', [string]$p.cmd))
+        & $item ($kt.noise.Replace('{name}', [string]$p.name).Replace('{pid}', [string]$p.pid).Replace('{cmd}', [string]$p.cmd)) 'process' ([string]$p.kind) ([int]$p.pid) ([string]$p.kind -in $FreeKinds)
     }
+    return , $r
+}
+function Quiet-Reasons($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$Lease = '') {
+    $r = New-Object Collections.Generic.List[string]
+    foreach ($i in (Quiet-Items $Gpu $Procs $Leases $SkipPids $Lease)) { $r.Add($i.text) }
     return , $r
 }
 function Timed-Work($Leases) {
@@ -2552,7 +2565,8 @@ function Lease-Minutes([string]$Name) {
 switch ($Verb) {
     'status' {
         $gpu = Get-Gpu; $procs = Get-Procs; $leases = Get-Leases
-        $reasons = Quiet-Reasons $gpu $procs $leases
+        $items = Quiet-Items $gpu $procs $leases
+        $reasons = @($items | ForEach-Object { $_.text })
         if ($Json) {
             $lj = [ordered]@{}; $qj = [ordered]@{}
             foreach ($n in $Names) { $lj[$n] = $leases[$n]; $qj[$n] = @(Status-Queue $n $leases[$n]) }
@@ -2560,7 +2574,7 @@ switch ($Verb) {
                 at = Now-Iso; profile = [string]$Traits.name; gpu = $gpu
                 leases = $lj
                 queues = $qj
-                procs = $procs; quiet = ($reasons.Count -eq 0); reasons = @($reasons)
+                procs = [object[]]@($procs); quiet = ($reasons.Count -eq 0); reasons = [object[]]@($reasons); reasonItems = [object[]]$items.ToArray()
             } | ConvertTo-Json -Depth 5
             exit 0
         }

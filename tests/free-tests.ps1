@@ -70,6 +70,16 @@ try {
     Check 'quiet: a running free process is noise' ($rc -eq 3 -and $out -match 'browser playtest: node\.exe pid 301')
     [void](T status -Fixture $fix)
     Check 'status tags it lease-free' ($out -match 'webtest\s+301.*\[lease-free\]')
+    [void](T status -Fixture $fix -Json)
+    $sj = $out | ConvertFrom-Json; $fi = @($sj.reasonItems | Where-Object { $_.pid -eq 301 })
+    Check 'status -Json: the free process is a reasonItem marked free, with kind and pid' ($fi.Count -eq 1 -and $fi[0].free -eq $true -and $fi[0].kind -eq 'webtest' -and $fi[0].source -eq 'process' -and @($sj.reasons) -contains $fi[0].text)
+    Check 'status -Json: reasons and reasonItems line up' (@($sj.reasons).Count -eq @($sj.reasonItems).Count)
+    $ft = Join-Path $base 'free-and-game.json'
+    Put $ft @{ gpu = @{ usedMB = 6000; totalMB = 12288; util = 70 }; procs = @(@{ pid = 301; ppid = 4; name = 'node.exe'; agoSec = 60; cmd = "node.exe $marked" }, @{ pid = 401; ppid = 4; name = 'UnrealEditor.exe'; agoSec = 60; cmd = 'UnrealEditor.exe Outpost.uproject -game' }) }
+    [void](T status -Fixture $ft -Json)
+    $sj = $out | ConvertFrom-Json
+    $src = (@($sj.reasonItems | ForEach-Object { "$($_.source):$($_.kind):$($_.free)" }) -join ' ')
+    Check 'status -Json: vram, util, a lease-bound game and a free kind each tagged' ($src -match 'vram::False' -and $src -match 'util::False' -and $src -match 'process:game:False' -and $src -match 'process:webtest:True')
     $rc = T check -Exe UnrealBuildTool.exe -ArgList 'x' -Json
     Check 'a build is still struck without the build lease' ($rc -eq 2)
 
