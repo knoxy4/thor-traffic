@@ -6,6 +6,7 @@
 # Usage: pwsh tests\cap-tests.ps1 [-Shell pwsh|powershell] [-Tool <path to thor.ps1>] [-Keep]
 param([string]$Shell = 'pwsh', [string]$Tool = (Join-Path (Split-Path -Parent $PSScriptRoot) 'thor.ps1'), [switch]$Keep)
 $ErrorActionPreference = 'Stop'
+$env:THOR_CONFIG = 'none'   # a box's ~\.thor\config.json must not reach the tests
 $Pad = 0.1
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("thor-cap-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $D = Join-Path $Work 'state'

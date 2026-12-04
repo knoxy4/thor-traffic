@@ -2,6 +2,7 @@
 # so nothing real is read or stopped. Needs no GPU. Usage: pwsh tests\gate-tests.ps1 [-Shell pwsh|powershell]
 param([string]$Shell = 'pwsh')
 $ErrorActionPreference = 'Stop'
+$env:THOR_CONFIG = 'none'   # a box's ~\.thor\config.json must not reach the tests
 $env:THOR_PROFILE = 'builtin'
 $root = Split-Path -Parent $PSScriptRoot
 $thor = Join-Path $root 'thor.ps1'
@@ -10,7 +11,10 @@ $base = Join-Path ([IO.Path]::GetTempPath()) ("thor-gate-" + [Guid]::NewGuid().T
 $pass = 0; $fail = 0; $D = ''
 $U8 = New-Object Text.UTF8Encoding $false
 function New-Dir([string]$Name) { $p = Join-Path $base $Name; [void][IO.Directory]::CreateDirectory($p); return $p }
-function T { $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor @args -Dir $script:D 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
+# Windows PowerShell 5.1 hands a native command's arguments over without escaping their inner double quotes, so an -ArgList
+# holding -Project="D:\My Games\..." splits into stray positional arguments. 7.3+ escapes them; do what it does.
+function Native-Arg($A) { if ($PSVersionTable.PSEdition -eq 'Desktop' -and $A -is [string] -and $A.Contains('"')) { return ($A -replace '(\\*)"', '$1$1\"') }; return $A }
+function T { $a = @($args | ForEach-Object { Native-Arg $_ }); $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor @a -Dir $script:D 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
 function Check([string]$Name, [bool]$Cond) {
     if ($Cond) { $script:pass++; Write-Host "PASS $Name" -ForegroundColor Green }
     else { $script:fail++; Write-Host "FAIL $Name" -ForegroundColor Red; Write-Host ($script:out -split "`n" | Select-Object -First 15 | Out-String) }
@@ -106,6 +110,22 @@ try {
     $spaceBox = Box 'space' @(Proc 205 'UnrealEditor.exe' '"C:\Program Files\Epic\UE_5.4\UnrealEditor.exe" "D:\My Games\Outpost\Outpost.uproject"')
     [void](T submit build -By ci -Exe cmd.exe -ArgList '/c exit 0 & rem Build.bat OutpostEditor Win64 -Project="D:\My Games\Outpost\Outpost.uproject"' -Fixture $spaceBox @quiet)
     Check 'a path with spaces after the editor''s own path is read as the project''s' ([string](Job (LastId)).gate -match 'OUTPOST build clashes with editor')
+
+    # Nested takes honour start stamps: a lease's child pid that is now one of the taker's ancestors counts only while its stamp matches.
+    $script:D = New-Dir 'nested'; [void][IO.Directory]::CreateDirectory((Join-Path $D 'leases'))
+    $other = Start-Process ping.exe -ArgumentList '-n 90 127.0.0.1' -PassThru -WindowStyle Hidden
+    try {
+        $stamp = { param($p) [string](Get-Process -Id $p).StartTime.ToUniversalTime().Ticks }
+        $now = [DateTime]::UtcNow; $iso = { param($t) $t.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+        $put = { param($cs) [IO.File]::WriteAllText((Join-Path $script:D 'leases\gpu.json'), ([ordered]@{ lease = 'gpu'; by = 'holder'; note = ''; taken = (& $iso $now); until = (& $iso $now.AddMinutes(20)); est = 10; eta = (& $iso $now.AddMinutes(10))
+                    pid = $other.Id; pidStart = (& $stamp $other.Id); childPid = $PID; childPidStart = $cs; host = $env:COMPUTERNAME; quiet = $false } | ConvertTo-Json), $U8) }
+        & $put '1'
+        $rc = T take gpu -By taker -EstMin 1 -NoQueue
+        Check 'a child pid whose start stamp does not match is not the holder''s: no nested take' ($rc -eq 2 -and $out -notmatch 'covered')
+        & $put (& $stamp $PID)
+        $rc = T take gpu -By taker -EstMin 1 -NoQueue
+        Check 'the same child pid with its stamp is: the take is nested' ($rc -eq 0 -and $out -match 'covered')
+    } finally { Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue }
 
     # THOR_MUTEX renames the lock, so another copy of the tool on the same folder can share it; a job carries it to its runner.
     $script:D = New-Dir 'mutex'

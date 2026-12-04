@@ -29,6 +29,12 @@
 # jobs\<id>.json and lease.log. Every change happens under one named mutex, so two takes can never both win. A finished job's
 # files are deleted once they are $env:THOR_JOB_DAYS (30) days old; 0 keeps them all.
 #
+# Machine config. %USERPROFILE%\.thor\config.json ($env:THOR_CONFIG names another file; the word none skips it) holds a box's
+# settings, so a caller needs no wrapper to set them: { "dir", "profile", "mutex", "gameExe", "agentMarkers", "jobDays",
+# "scratch", "trafficScript" }, each standing in for its THOR_* variable (THOR_DIR, THOR_PROFILE, THOR_MUTEX, THOR_GAME_EXE,
+# THOR_AGENT_MARKERS, THOR_JOB_DAYS, THOR_SCRATCH, THOR_TRAFFIC_SCRIPT). A variable that is set wins over the file, a switch
+# wins over both. Relative paths are read from the config's folder. Any other key, or a file that isn't JSON, stops the tool.
+#
 # Leases. A lease is a file with an expiry (-Minutes; defaults editor 120, build 60, gpu 30; cap 720) that the holder renews
 # or releases, because an agent's tool call is short-lived and can't hold a mutex. A lease tied to a process (-HolderPid,
 # or run / hold / submit) also ends when that process exits, so a killed run frees it; it also outlives its expiry while that
@@ -86,7 +92,9 @@
 # or .py given as -Exe or named by an absolute path in the arguments is read, its first 200 lines, when they alone don't tell),
 # the project from a .uproject path or a "<Name>Editor Win64" target. Two copies of one project in different folders are two
 # projects when both sides name their .uproject by its full path; a side that gives only the name counts as every copy.
-# What runs comes from the box and from jobs already starting or running, so two jobs dispatched a second apart can't both go. A job that shows Unreal but names no project counts as every
+# What runs comes from the box and from jobs already starting or running (a dispatched job still waiting for a quiet GPU
+# included), so two jobs dispatched a second apart can't both go. A job that waited for quiet looks at the gate again before its
+# take, and waits, parked on the gate, while something started meanwhile clashes. A job that shows Unreal but names no project counts as every
 # project, held and holding: name its .uproject, even in a comment in its script, to narrow it. A .py that only names the editor
 # is usually asking whether it is up, so it needs a build, a -game or a -run= to count. Packaged runs load neither file and never
 # clash, and a job with no sign of Unreal is never held. A held job keeps its queue place but stands aside (see Standing aside),
@@ -101,6 +109,10 @@
 # it asks, with -Quiet or one of quiet's switches, because most gpu work isn't timed. A job on the editor or build lease waits
 # unless -NoQuiet: with an editor open, that is what keeps a build job from failing at the link. Off the gpu lease the wait
 # counts only the other leases' work (editor, commandlet, build), not the card's load, image generation or a local LLM.
+# Quiet is the bar for timed work only. Untimed GPU work that only needs room on the card (image generation, a model load) should
+# not gate on it: status -Json gives reasons as plain lines and as reasonItems, one object a reason with text, source (lease,
+# reading, vram, util, process) and for a process kind, pid and free. Gate on the gpu lease and gpu.totalMB - gpu.usedMB /
+# gpu.util, skip free items, and never match the text: it is for people and changes with the profile.
 #
 # The cop (inside watch unless -NoCop, or alone as `cop`; install-cop.ps1 runs it at logon; one cop at a time):
 #   - stops agent -game and packaged runs that the gpu lease doesn't cover, once they are -CopGraceSec old (45 s). Never
@@ -236,6 +248,27 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:BoundKeys = @($PSBoundParameters.Keys)
+# Machine config (header: Machine config): fills the THOR_* variables that are unset, then the defaults that read them.
+$CfgPath = if ($env:THOR_CONFIG) { [string]$env:THOR_CONFIG } elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.thor\config.json' } else { '' }
+if ($CfgPath -and $CfgPath -ne 'none' -and (Test-Path -LiteralPath $CfgPath -PathType Leaf)) {
+    $cfgMap = [ordered]@{ dir = 'THOR_DIR'; profile = 'THOR_PROFILE'; mutex = 'THOR_MUTEX'; gameExe = 'THOR_GAME_EXE'; agentMarkers = 'THOR_AGENT_MARKERS'
+        jobDays = 'THOR_JOB_DAYS'; scratch = 'THOR_SCRATCH'; trafficScript = 'THOR_TRAFFIC_SCRIPT' }
+    $cfgPaths = @('dir', 'profile', 'scratch', 'trafficScript')
+    try { $cfg = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $CfgPath).Path) | ConvertFrom-Json }
+    catch { Write-Host "thor: config $CfgPath`: not valid JSON: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+    $cfgDir = Split-Path -Parent (Resolve-Path -LiteralPath $CfgPath).Path
+    foreach ($pr in @($cfg.PSObject.Properties)) {
+        if (-not $cfgMap.Contains($pr.Name)) { Write-Host "thor: config $CfgPath`: unknown key '$($pr.Name)' (known: $($cfgMap.Keys -join ', '))" -ForegroundColor Red; exit 1 }
+        $ev = $cfgMap[$pr.Name]; $v = [string]$pr.Value
+        if ([Environment]::GetEnvironmentVariable($ev) -or $v -eq '') { continue }
+        if ($pr.Name -in $cfgPaths -and $v -ne 'builtin' -and -not [IO.Path]::IsPathRooted($v)) { $v = Join-Path $cfgDir $v }
+        [Environment]::SetEnvironmentVariable($ev, $v)
+    }
+    if ($script:BoundKeys -notcontains 'Dir' -and $env:THOR_DIR) { $Dir = $env:THOR_DIR }
+    if ($script:BoundKeys -notcontains 'GameExe' -and $env:THOR_GAME_EXE) { $GameExe = $env:THOR_GAME_EXE }
+    if ($script:BoundKeys -notcontains 'ScratchDir' -and $env:THOR_SCRATCH) { $ScratchDir = $env:THOR_SCRATCH }
+}
+if (-not $TrafficScript -and $env:THOR_TRAFFIC_SCRIPT) { $TrafficScript = [string]$env:THOR_TRAFFIC_SCRIPT }
 # The MCP server reads its children's output as UTF-8; a hidden console would otherwise hand it the OEM code page.
 if ($env:THOR_UTF8) { try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {} }
 # One absolute state folder: a relative one means another folder to a runner started in a job's -WorkDir, and to [IO.File],
@@ -693,8 +726,14 @@ function Under-Lease($L) {
     # True when this process runs under a live lease's own process (its pid or its child): a build or a launcher the holder
     # started, asking for the lease its parent already holds. Waiting for it would wait on its own parent forever.
     if (-not $L) { return $false }
+    # The pid and child pid count only while their start stamps match: a pid reused by one of this process's ancestors after the
+    # holder's child ended is not the holder's work.
     $t = My-Tree
-    foreach ($q in @($L.pid, $L.childPid)) { if ($q -and [int]$q -ne 0 -and $t.Contains([int]$q)) { return $true } }
+    foreach ($pair in @(@($L.pid, $L.pidStart), @($L.childPid, $L.childPidStart))) {
+        $q = $pair[0]
+        if (-not $q -or [int]$q -eq 0 -or -not $t.Contains([int]$q)) { continue }
+        if (Pid-Is ([int]$q) ([string]$pair[1])) { return $true }
+    }
     return $false
 }
 function Try-Take([string]$Name, [int]$Min, [int]$TiePid, [bool]$Ready = $true, [bool]$NeedQuiet = $false, [string]$Park = '') {
@@ -1025,8 +1064,10 @@ function Gate-Class([string]$GExe, [string]$GArgs, [string]$GLease) {
     if (-not $cls -and $Traits.gate.leaseClass -and $Traits.gate.leaseClass[$GLease]) { $cls = [string]$Traits.gate.leaseClass[$GLease] }
     return @{ cls = $cls; proj = $proj; path = $path; unnamed = $unnamed }
 }
-function Gate-Running {
-    # What runs now, by project: the box's processes of a gated kind, plus jobs already starting or running.
+function Gate-Running([string]$Exclude = '') {
+    # What runs now, by project: the box's processes of a gated kind, plus jobs already starting or running. A starting job
+    # still waiting for a quiet GPU counts: it was dispatched and starts the moment the GPU settles. -Exclude leaves out one job
+    # (the runner's own second look).
     $out = New-Object Collections.Generic.List[object]
     foreach ($p in $(if ($null -ne $script:GateProcs) { $script:GateProcs } else { Get-Procs })) {
         $c = [string]$Traits.gate.running[[string]$p.kind]
@@ -1036,7 +1077,7 @@ function Gate-Running {
     }
     foreach ($oj in (Recent-Jobs 13)) {
         if ([string]$oj.state -notin @('starting', 'running')) { continue }
-        if ([string]$oj.state -eq 'starting' -and $oj.waiting) { continue }   # still waiting for quiet: it has started nothing
+        if ($Exclude -and [string]$oj.id -eq $Exclude) { continue }
         $g = Gate-Class ([string]$oj.exe) ([string]$oj.args) ([string]$oj.lease)
         if ($g.cls -and ($g.proj -or $g.unnamed)) { $out.Add([pscustomobject]@{ cls = $g.cls; proj = $g.proj; path = $g.path; unnamed = $g.unnamed; what = "job $($oj.runBy)" }) }
     }
@@ -1057,10 +1098,19 @@ function Gate-Reason($J) {
     if ($g.unnamed -or @($hit | Where-Object { $_.unnamed }).Count) { $why += '; a job that names no project counts as every project (name its .uproject in the job or its script, or submit -NoGate)' }
     return $why
 }
+function Gate-Recheck([string]$Id) {
+    # The runner's second look, after its quiet wait and before its take: what started on the box meanwhile may clash.
+    if (-not (Gate-On) -or -not $Id) { return '' }
+    $j = Read-Job $Id
+    if (-not $j) { return '' }
+    $script:GateProcs = $null; $script:GateRun = Gate-Running $Id
+    try { return (Gate-Reason $j) } catch { return '' } finally { $script:GateRun = $null }
+}
 function Gate-Hold([string]$Name, $E) {
     # Under the lease mutex: true while a same-project clash runs. Parks or unparks the job's queue entry and says why once per change.
     $j = Read-Job ([string]$E.job)
     if (-not $j) { return $false }
+    if ([string]$j.state -ne 'queued') { return $false }   # a runner parked on the gate after its quiet wait looks for itself (Gate-Recheck)
     $why = ''
     try { $why = Gate-Reason $j } catch { $why = '' }
     if ([string]$j.gate -ne $why) {
@@ -1319,19 +1369,23 @@ function Get-Leases {
     foreach ($n in $Names) { $l = Read-Lease $n; $h[$n] = [pscustomobject]@{ lease = $l; state = (Lease-State $l) } }
     return $h
 }
-function Quiet-Reasons($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$Lease = '') {
+function Quiet-Items($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$Lease = '') {
+    # What keeps the GPU from being quiet, one object a reason: text (the line quiet gives), source (lease, reading, vram, util
+    # or process), and for a process its kind, pid and free (a lease-free kind: timed work waits for it, other work need not).
     # With -Lease naming a lease other than the card, only the work of the other leases counts (an open editor, a build, a
     # commandlet): a build job waits for the editor, not for image generation, a local LLM or the card's load.
-    $r = New-Object Collections.Generic.List[string]
+    $r = New-Object Collections.Generic.List[object]
+    $item = { param($Text, $Source, $Kind = $null, $ProcId = $null, $Free = $false)
+        $r.Add([pscustomobject][ordered]@{ text = [string]$Text; source = $Source; kind = $Kind; pid = $ProcId; free = [bool]$Free }) }
     $off = $Lease -and $Lease -ne $CardLease
     $offKinds = @(); if ($off) { $offKinds = @($Names | Where-Object { $_ -ne $CardLease } | ForEach-Object { @($Traits.leases[$_].busy) + @($Traits.leases[$_].busyCpp) + @($Traits.leases[$_].covers) } | Where-Object { $_ } | Select-Object -Unique) }
     $g = $Leases[$CardLease]
-    if (-not $off -and $g.state -eq 'live' -and $g.lease.by -ne $By) { $r.Add("gpu lease: $(Describe-Lease $g.lease)") }
+    if (-not $off -and $g.state -eq 'live' -and $g.lease.by -ne $By) { & $item "gpu lease: $(Describe-Lease $g.lease)" 'lease' }
     if (-not $off) {
-        if (-not $Gpu) { $r.Add('nvidia-smi gave no reading') }
+        if (-not $Gpu) { & $item 'nvidia-smi gave no reading' 'reading' }
         else {
-            if ($Gpu.usedMB -gt $MaxVramGB * 1024) { $r.Add(('{0:N1} GB video memory in use (gate {1} GB)' -f ($Gpu.usedMB / 1024), $MaxVramGB)) }
-            if ($Gpu.util -gt $MaxUtil) { $r.Add("GPU $($Gpu.util) % busy (gate $MaxUtil %)") }
+            if ($Gpu.usedMB -gt $MaxVramGB * 1024) { & $item ('{0:N1} GB video memory in use (gate {1} GB)' -f ($Gpu.usedMB / 1024), $MaxVramGB) 'vram' }
+            if ($Gpu.util -gt $MaxUtil) { & $item "GPU $($Gpu.util) % busy (gate $MaxUtil %)" 'util' }
         }
     }
     $allowed = @{ AllowEditor = [bool]$AllowEditor; AllowBuild = [bool]$AllowBuild }
@@ -1341,8 +1395,13 @@ function Quiet-Reasons($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$L
         $kt = $Traits.kinds[[string]$p.kind]
         if (-not $kt -or -not $kt.noise) { continue }
         if ($kt.allow -and $allowed[$kt.allow]) { continue }
-        $r.Add($kt.noise.Replace('{name}', [string]$p.name).Replace('{pid}', [string]$p.pid).Replace('{cmd}', [string]$p.cmd))
+        & $item ($kt.noise.Replace('{name}', [string]$p.name).Replace('{pid}', [string]$p.pid).Replace('{cmd}', [string]$p.cmd)) 'process' ([string]$p.kind) ([int]$p.pid) ([string]$p.kind -in $FreeKinds)
     }
+    return , $r
+}
+function Quiet-Reasons($Gpu, $Procs, $Leases, [int[]]$SkipPids = @(), [string]$Lease = '') {
+    $r = New-Object Collections.Generic.List[string]
+    foreach ($i in (Quiet-Items $Gpu $Procs $Leases $SkipPids $Lease)) { $r.Add($i.text) }
     return , $r
 }
 function Timed-Work($Leases) {
@@ -1381,7 +1440,7 @@ function Wait-Lease([string]$Name, [int]$Min, [int]$TiePid, [DateTime]$Deadline,
     # run's and hold's wait: in the queue until the lease is ours to take; then, if asked, until the GPU has been quiet for
     # SettleSec; only then the take (header: Standing aside). Returns the take, or @{ ok = $false; code; msg; why } at the deadline.
     $script:LockWaitSec = 300
-    $ready = -not $NeedQuiet; $park = ''; $since = $null; $said = [DateTime]::MinValue; $lastMsg = ''; $logged = $false; $parkedAt = $null; $warnAt = $null; $fails = 0
+    $ready = -not $NeedQuiet; $park = ''; $since = $null; $said = [DateTime]::MinValue; $lastMsg = ''; $logged = $false; $parkedAt = $null; $warnAt = $null; $fails = 0; $gateWhy = ''
     while ($true) {
         try {
             if ($JobId) {
@@ -1431,8 +1490,21 @@ function Wait-Lease([string]$Name, [int]$Min, [int]$TiePid, [DateTime]$Deadline,
                     $since = $now; Say "quiet; settling $SettleSec s"
                     if ($JobId) { [void](Set-Job $JobId @{ waiting = '' } @('starting')) }
                 }
-                if ($park) { $park = ''; continue }
-                if (($now - $since).TotalSeconds -ge $SettleSec) { $ready = $true; continue }
+                if ($park -and -not $gateWhy) { $park = ''; continue }
+                if (($now - $since).TotalSeconds -ge $SettleSec) {
+                    # A job dispatched before a quiet wait looks at the project gate again: the dispatch's look is minutes old.
+                    $gw = if ($JobId) { Gate-Recheck $JobId } else { '' }
+                    if (-not $gw) {
+                        if ($gateWhy) { Log-Line "gate $Name $By job $JobId clear"; [void](Set-Job $JobId @{ waiting = '' } @('starting')) }
+                        $gateWhy = ''; $park = ''; $ready = $true; continue
+                    }
+                    if ($gw -ne $gateWhy) {
+                        Say "quiet, but the project gate holds it: $gw" Yellow
+                        Log-Line "gate $Name $By job $JobId waits after its quiet wait: $gw"
+                        [void](Set-Job $JobId @{ waiting = "gate: $gw" } @('starting'))
+                    }
+                    $gateWhy = $gw; $park = 'gate'; $since = $now
+                }
             }
             if ($now -ge $Deadline) { [void](Do-Unqueue $Name); return @{ ok = $false; code = 3; msg = "no quiet GPU within $TimeoutMin min; left the $Name queue, nothing started"; why = "no quiet GPU within $TimeoutMin min" } }
             Start-Sleep -Seconds 2
@@ -2552,7 +2624,8 @@ function Lease-Minutes([string]$Name) {
 switch ($Verb) {
     'status' {
         $gpu = Get-Gpu; $procs = Get-Procs; $leases = Get-Leases
-        $reasons = Quiet-Reasons $gpu $procs $leases
+        $items = Quiet-Items $gpu $procs $leases
+        $reasons = @($items | ForEach-Object { $_.text })
         if ($Json) {
             $lj = [ordered]@{}; $qj = [ordered]@{}
             foreach ($n in $Names) { $lj[$n] = $leases[$n]; $qj[$n] = @(Status-Queue $n $leases[$n]) }
@@ -2560,7 +2633,7 @@ switch ($Verb) {
                 at = Now-Iso; profile = [string]$Traits.name; gpu = $gpu
                 leases = $lj
                 queues = $qj
-                procs = $procs; quiet = ($reasons.Count -eq 0); reasons = @($reasons)
+                procs = [object[]]@($procs); quiet = ($reasons.Count -eq 0); reasons = [object[]]@($reasons); reasonItems = [object[]]$items.ToArray()
             } | ConvertTo-Json -Depth 5
             exit 0
         }
