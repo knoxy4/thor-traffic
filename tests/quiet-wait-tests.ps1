@@ -477,6 +477,7 @@ try {
     Procs $null
     Check 'the build gone, it runs' (Until { (Job $g1.id).state -eq 'done' } 30)
     Check 'and the log says the gate cleared' ((LogText) -match "gate gpu $([regex]::Escape($g1.runBy)) job $($g1.id) clear")
+    Noisy   # the board check below needs the card noisy, as the sections before left it
 
     # --- the colour board
     $a2 = Bg run gpu -By a2 -Exe cmd.exe -ArgList $ok -TimeoutMin 1 -SettleSec 3
