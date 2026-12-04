@@ -2,6 +2,7 @@
 # Usage: pwsh tests\free-tests.ps1 [-Shell pwsh|powershell]
 param([string]$Shell = 'pwsh')
 $ErrorActionPreference = 'Stop'
+$env:THOR_CONFIG = 'none'   # a box's ~\.thor\config.json must not reach the tests
 $root = Split-Path -Parent $PSScriptRoot
 $thor = Join-Path $root 'thor.ps1'
 $prof = Join-Path $PSScriptRoot 'free-profile.json'
@@ -80,6 +81,24 @@ try {
     $sj = $out | ConvertFrom-Json
     $src = (@($sj.reasonItems | ForEach-Object { "$($_.source):$($_.kind):$($_.free)" }) -join ' ')
     Check 'status -Json: vram, util, a lease-bound game and a free kind each tagged' ($src -match 'vram::False' -and $src -match 'util::False' -and $src -match 'process:game:False' -and $src -match 'process:webtest:True')
+    # Machine config: fills unset THOR_* variables, reads relative paths from its own folder, and refuses unknown keys.
+    $cd = Join-Path $base 'cfg'; [void][IO.Directory]::CreateDirectory($cd)
+    $cs = New-Dir 'cfgstate'
+    Copy-Item $prof (Join-Path $cd 'box.json')
+    Put (Join-Path $cs 'leases\gpu.json') ([ordered]@{ lease = 'gpu'; by = 'cfgholder'; note = ''; taken = Iso ([DateTime]::UtcNow); until = Iso ([DateTime]::UtcNow.AddMinutes(20)); est = 10; eta = Iso ([DateTime]::UtcNow.AddMinutes(10)); pid = $null; pidStart = $null; childPid = $null; host = $env:COMPUTERNAME; quiet = $false })
+    Put (Join-Path $cd 'config.json') @{ dir = $cs; profile = 'box.json'; mutex = 'ThorCfgTest' }
+    $savedP = $env:THOR_PROFILE; $env:THOR_PROFILE = $null; $env:THOR_CONFIG = Join-Path $cd 'config.json'
+    $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor status -Json -Fixture $fix 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"
+    $cj = $script:out | ConvertFrom-Json
+    Check 'config: dir and a relative profile come from the file' ($cj.leases.gpu.lease.by -eq 'cfgholder' -and $cj.profile -eq 'free-test')
+    $env:THOR_PROFILE = 'builtin'
+    $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor status -Json -Fixture $fix 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"
+    Check 'config: a set variable wins over the file' (($script:out | ConvertFrom-Json).profile -eq 'unreal')
+    $env:THOR_PROFILE = $null
+    Put (Join-Path $cd 'config.json') @{ dir = $cs; stateDir = 'x' }
+    $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor status 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"
+    Check 'config: an unknown key stops the tool' ($LASTEXITCODE -eq 1 -and $script:out -match "unknown key 'stateDir'")
+    $env:THOR_CONFIG = 'none'; $env:THOR_PROFILE = $savedP
     $rc = T check -Exe UnrealBuildTool.exe -ArgList 'x' -Json
     Check 'a build is still struck without the build lease' ($rc -eq 2)
 

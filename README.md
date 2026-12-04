@@ -254,6 +254,14 @@ line, `check` says `wait` (exit 3) and `free` waits before it starts anything. A
 
 ## Configuration
 
+A box's settings can live in `%USERPROFILE%\.thor\config.json` instead of a wrapper script that sets variables, so every caller runs `thor.ps1` directly:
+
+```json
+{ "dir": "D:\thor-state", "profile": "profile.json", "mutex": "ThorTraffic", "jobDays": 0 }
+```
+
+Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`, `trafficScript`. Each one stands in for its variable below. A variable that is set wins over the file, and a flag wins over both. Relative paths are read from the config's folder. `THOR_CONFIG` names another file, and `none` skips it. An unknown key stops the tool.
+
 | variable / flag | default | |
 |---|---|---|
 | `THOR_DIR` / `-Dir` | `%ProgramData%\ThorTraffic` | where leases, queues, jobs and the log live |

@@ -2,6 +2,7 @@
 # Needs no GPU and runs no cop. Usage: pwsh tests\fix-tests.ps1 [-Shell pwsh|powershell]
 param([string]$Shell = 'pwsh')
 $ErrorActionPreference = 'Stop'
+$env:THOR_CONFIG = 'none'   # a box's ~\.thor\config.json must not reach the tests
 $env:THOR_PROFILE = 'builtin'
 $root = Split-Path -Parent $PSScriptRoot
 $thor = Join-Path $root 'thor.ps1'

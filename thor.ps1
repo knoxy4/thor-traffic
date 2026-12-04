@@ -29,6 +29,12 @@
 # jobs\<id>.json and lease.log. Every change happens under one named mutex, so two takes can never both win. A finished job's
 # files are deleted once they are $env:THOR_JOB_DAYS (30) days old; 0 keeps them all.
 #
+# Machine config. %USERPROFILE%\.thor\config.json ($env:THOR_CONFIG names another file; the word none skips it) holds a box's
+# settings, so a caller needs no wrapper to set them: { "dir", "profile", "mutex", "gameExe", "agentMarkers", "jobDays",
+# "scratch", "trafficScript" }, each standing in for its THOR_* variable (THOR_DIR, THOR_PROFILE, THOR_MUTEX, THOR_GAME_EXE,
+# THOR_AGENT_MARKERS, THOR_JOB_DAYS, THOR_SCRATCH, THOR_TRAFFIC_SCRIPT). A variable that is set wins over the file, a switch
+# wins over both. Relative paths are read from the config's folder. Any other key, or a file that isn't JSON, stops the tool.
+#
 # Leases. A lease is a file with an expiry (-Minutes; defaults editor 120, build 60, gpu 30; cap 720) that the holder renews
 # or releases, because an agent's tool call is short-lived and can't hold a mutex. A lease tied to a process (-HolderPid,
 # or run / hold / submit) also ends when that process exits, so a killed run frees it; it also outlives its expiry while that
@@ -240,6 +246,27 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $script:BoundKeys = @($PSBoundParameters.Keys)
+# Machine config (header: Machine config): fills the THOR_* variables that are unset, then the defaults that read them.
+$CfgPath = if ($env:THOR_CONFIG) { [string]$env:THOR_CONFIG } elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.thor\config.json' } else { '' }
+if ($CfgPath -and $CfgPath -ne 'none' -and (Test-Path -LiteralPath $CfgPath -PathType Leaf)) {
+    $cfgMap = [ordered]@{ dir = 'THOR_DIR'; profile = 'THOR_PROFILE'; mutex = 'THOR_MUTEX'; gameExe = 'THOR_GAME_EXE'; agentMarkers = 'THOR_AGENT_MARKERS'
+        jobDays = 'THOR_JOB_DAYS'; scratch = 'THOR_SCRATCH'; trafficScript = 'THOR_TRAFFIC_SCRIPT' }
+    $cfgPaths = @('dir', 'profile', 'scratch', 'trafficScript')
+    try { $cfg = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $CfgPath).Path) | ConvertFrom-Json }
+    catch { Write-Host "thor: config $CfgPath`: not valid JSON: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+    $cfgDir = Split-Path -Parent (Resolve-Path -LiteralPath $CfgPath).Path
+    foreach ($pr in @($cfg.PSObject.Properties)) {
+        if (-not $cfgMap.Contains($pr.Name)) { Write-Host "thor: config $CfgPath`: unknown key '$($pr.Name)' (known: $($cfgMap.Keys -join ', '))" -ForegroundColor Red; exit 1 }
+        $ev = $cfgMap[$pr.Name]; $v = [string]$pr.Value
+        if ([Environment]::GetEnvironmentVariable($ev) -or $v -eq '') { continue }
+        if ($pr.Name -in $cfgPaths -and $v -ne 'builtin' -and -not [IO.Path]::IsPathRooted($v)) { $v = Join-Path $cfgDir $v }
+        [Environment]::SetEnvironmentVariable($ev, $v)
+    }
+    if ($script:BoundKeys -notcontains 'Dir' -and $env:THOR_DIR) { $Dir = $env:THOR_DIR }
+    if ($script:BoundKeys -notcontains 'GameExe' -and $env:THOR_GAME_EXE) { $GameExe = $env:THOR_GAME_EXE }
+    if ($script:BoundKeys -notcontains 'ScratchDir' -and $env:THOR_SCRATCH) { $ScratchDir = $env:THOR_SCRATCH }
+}
+if (-not $TrafficScript -and $env:THOR_TRAFFIC_SCRIPT) { $TrafficScript = [string]$env:THOR_TRAFFIC_SCRIPT }
 # The MCP server reads its children's output as UTF-8; a hidden console would otherwise hand it the OEM code page.
 if ($env:THOR_UTF8) { try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {} }
 # One absolute state folder: a relative one means another folder to a runner started in a job's -WorkDir, and to [IO.File],

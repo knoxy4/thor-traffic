@@ -2,6 +2,7 @@
 # rendered from demo\fixture.json, and quiet-wait-tests.ps1 stubs the GPU. Usage: pwsh tests\run-tests.ps1 [-Shell pwsh|powershell] [-Keep]
 param([string]$Shell = 'pwsh', [switch]$Keep)
 $ErrorActionPreference = 'Stop'
+$env:THOR_CONFIG = 'none'   # a box's ~\.thor\config.json must not reach the tests
 $env:THOR_PROFILE = 'builtin'   # the suite tests the preset, whatever thor.profile.json sits beside the tool
 $root = Split-Path -Parent $PSScriptRoot
 $thor = Join-Path $root 'thor.ps1'
