@@ -1393,6 +1393,16 @@ function Probe-Idle([string]$Kind) {
     $script:ProbeSeen[$Kind] = @{ at = [DateTime]::UtcNow; idle = $idle }
     return $idle
 }
+function Kind-Of([string]$Leaf, [string]$Full) {
+    # The profile's first rule that fits an exe name and its whole command line: @{ kind; cpp }, kind $null when none does.
+    # The one copy: the cop (Get-Procs), check and free must never disagree about what a process is.
+    foreach ($r in $Traits.rules) {
+        if (-not $r.name -or $Leaf -notmatch $r.name) { continue }
+        if ($r.cmd -and $Full -notmatch $r.cmd) { continue }
+        return @{ kind = [string]$r.kind; cpp = [bool]$r.cpp }
+    }
+    return @{ kind = $null; cpp = $false }
+}
 function Get-Procs {
     if ($Fixture) {
         # Demo/test replay: processes from the fixture, start times relative to now (agoSec).
@@ -1408,12 +1418,7 @@ function Get-Procs {
             cpu = $(if ($Fixture -and $p.PSObject.Properties['CpuSec']) { $p.CpuSec } else { $null }) }
     }
     $out = foreach ($p in $all) {
-        $n = [string]$p.Name; $c = [string]$p.CommandLine; $k = $null; $cpp = $false
-        foreach ($r in $Traits.rules) {
-            if (-not $r.name -or $n -notmatch $r.name) { continue }
-            if ($r.cmd -and $c -notmatch $r.cmd) { continue }
-            $k = $r.kind; $cpp = [bool]$r.cpp; break
-        }
+        $n = [string]$p.Name; $c = [string]$p.CommandLine; $km = Kind-Of $n $c; $k = $km.kind; $cpp = $km.cpp
         if ($k) { [pscustomobject]@{ kind = $k; cpp = $cpp; idle = (Probe-Idle $k); pid = [int]$p.ProcessId; name = $n; cmd = (Short-Cmd $n $c); full = $c; started = $(if ($p.CreationDate) { ([DateTime]$p.CreationDate).ToUniversalTime() } else { [DateTime]::UtcNow }) } }
     }
     return @($out)
@@ -1715,14 +1720,7 @@ function Lane-Break($Over, [string]$Name) {
 function Asset-Writer([int]$Root, $Procs) {
     # A commandlet or an editor in the tree under $Root, from Get-Procs' table. A -game run isn't one: the cop already stops those, and it writes no assets.
     foreach ($p in @($Procs | Where-Object { $_.kind -in $NeverStop })) {
-        $cur = $p.pid
-        for ($i = 0; $i -lt 32; $i++) {
-            if ($cur -eq $Root) { return $p }
-            $me = $script:Info[$cur]; if (-not $me) { break }
-            $par = $script:Info[$me.parent]
-            if (-not $par -or $me.parent -eq $cur -or $par.started -gt $me.started) { break }
-            $cur = $me.parent
-        }
+        if ($p.pid -eq $Root -or @(Walk-Up $p.pid) -contains $Root) { return $p }
     }
     return $null
 }
@@ -1875,13 +1873,9 @@ function Lease-Of([int]$P, $LeasePids) {
     # Every lease covering a process: held by its own pid or by any live ancestor, joined with " + ". All of them, not the
     # nearest: an editor lease on the parent must not hide the gpu lease on the launcher above it. A parent younger than
     # its child is a reused pid, and the chain ends there.
-    $tags = New-Object Collections.Generic.List[string]; $cur = $P
-    for ($i = 0; $i -lt 32 -and $cur; $i++) {
+    $tags = New-Object Collections.Generic.List[string]
+    foreach ($cur in @(@($P) + @(Walk-Up $P))) {
         if ($LeasePids.ContainsKey($cur)) { foreach ($t in ([string]$LeasePids[$cur] -split ' \+ ')) { if ($t -and -not $tags.Contains($t)) { $tags.Add($t) } } }
-        $me = $script:Info[$cur]; if (-not $me) { break }
-        $pp = [int]$me.parent; $par = $script:Info[$pp]
-        if (-not $par -or $pp -eq $cur -or $par.started -gt $me.started) { break }
-        $cur = $pp
     }
     if ($tags.Count) { return ($tags -join ' + ') }
     return $null
@@ -1912,16 +1906,22 @@ function Is-AgentRun([string]$Cmd) {
     if ($env:THOR_AGENT_MARKERS -and $Cmd -match $env:THOR_AGENT_MARKERS) { return $true }
     return $Cmd -match '(?i)bRemoteExecution=False|-ExecCmds=|-abslog=|(^|\s)-log=|-ResX='
 }
-function Ancestors([int]$P, [int]$Depth = 10) {
-    # Live ancestors from Get-Procs' table. A parent must be older than its child, else the pid was reused and the chain ends.
-    $out = @(); $cur = $P
-    for ($i = 0; $i -lt $Depth; $i++) {
+function Walk-Up([int]$P, [int]$Depth = 32) {
+    # The pids of $P's live ancestors, nearest first, from Get-Procs' table. A parent must be older than its child, else the
+    # pid was reused and the chain ends there. The one walk: coverage, the cop, check and the cap must agree on a chain.
+    # (My-Tree walks its own process table: it runs before, and without, Get-Procs.)
+    $out = New-Object Collections.Generic.List[int]; $cur = $P
+    for ($i = 0; $i -lt $Depth -and $cur; $i++) {
         $me = $script:Info[$cur]; if (-not $me) { break }
-        $pp = $me.parent; $par = $script:Info[$pp]
+        $pp = [int]$me.parent; $par = $script:Info[$pp]
         if (-not $par -or $pp -eq $cur -or $par.started -gt $me.started) { break }
-        $out += $par; $cur = $pp
+        $out.Add($pp); $cur = $pp
     }
-    return , $out
+    return $out.ToArray()
+}
+function Ancestors([int]$P, [int]$Depth = 10) {
+    # Live ancestors from Get-Procs' table, as its entries (name, cmd, parent, started), nearest first.
+    return , @(foreach ($a in @(Walk-Up $P $Depth)) { $script:Info[$a] })
 }
 function Origin($P) {
     # 'agent', 'human' or 'unknown'. Agent: an automation marker on the command line, or a known agent host up its parent
@@ -2924,24 +2924,13 @@ switch ($Verb) {
     'check' {
         if (-not $Exe) { Fail 'check needs -Exe <path> (and -ArgList for its arguments)' }
         $leaf = $Exe; try { $leaf = [IO.Path]::GetFileName($Exe) } catch {}
-        $full = "$Exe $ArgList".Trim(); $ck = $null; $ccpp = $false
-        foreach ($r in $Traits.rules) {
-            if (-not $r.name -or $leaf -notmatch $r.name) { continue }
-            if ($r.cmd -and $full -notmatch $r.cmd) { continue }
-            $ck = [string]$r.kind; $ccpp = [bool]$r.cpp; break
-        }
+        $full = "$Exe $ArgList".Trim(); $km = Kind-Of $leaf $full; $ck = $km.kind; $ccpp = $km.cpp
         if ($By) { Need-By }
         $who = if ($By) { $By } else { '' }
         $ls = Get-Leases; $needs = @()
         # Where this check runs: a lease tied to a pid covers only that pid's tree, so it is "yours" for a stopped kind only
         # when this process is in it (check called from the launcher that holds it).
-        [void](Get-Procs); $myTree = @($PID); $c0 = $PID
-        for ($i = 0; $i -lt 32; $i++) {
-            $me0 = $script:Info[$c0]; if (-not $me0) { break }
-            $pp0 = [int]$me0.parent; $par0 = $script:Info[$pp0]
-            if (-not $par0 -or $pp0 -eq $c0 -or $par0.started -gt $me0.started) { break }
-            $myTree += $pp0; $c0 = $pp0
-        }
+        [void](Get-Procs); $myTree = @(@($PID) + @(Walk-Up $PID))
         foreach ($n in $Names) {
             if (-not $ck) { break }
             $lt = $Traits.leases[$n]
@@ -2993,12 +2982,7 @@ switch ($Verb) {
         Need-By
         if (-not $Exe) { Fail 'free needs -Exe <path> (and -ArgList for its arguments)' }
         $leaf = $Exe; try { $leaf = [IO.Path]::GetFileName($Exe) } catch {}
-        $full = "$Exe $ArgList".Trim(); $fk = $null
-        foreach ($r in $Traits.rules) {
-            if (-not $r.name -or $leaf -notmatch $r.name) { continue }
-            if ($r.cmd -and $full -notmatch $r.cmd) { continue }
-            $fk = [string]$r.kind; break
-        }
+        $full = "$Exe $ArgList".Trim(); $fk = (Kind-Of $leaf $full).kind
         if (-not $fk -or $fk -notin $FreeKinds) {
             Fail "$leaf is $(if ($fk) { "a $fk" } else { 'no kind' }) to this profile ($($Traits.name)), not a lease-free kind: free runs only what the profile marks free (its marker on the command line). Anything else: check, take or submit." 2
         }
