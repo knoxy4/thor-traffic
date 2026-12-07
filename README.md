@@ -275,7 +275,7 @@ A box's settings can live in `%USERPROFILE%\.thor\config.json` instead of a wrap
 { "dir": "D:\\thor-state", "profile": "profile.json", "mutex": "ThorTraffic", "jobDays": 0 }
 ```
 
-Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`. Each one stands in for its variable below. A variable that is set wins over the file, and a flag wins over both. Relative paths are read from the config's folder. `THOR_CONFIG` names another file, and `none` skips it. An unknown key stops the tool.
+Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `agentHosts`, `humanHosts`, `jobDays`, `scratch`. Each one stands in for its variable below. A variable that is set wins over the file, and a flag wins over both. Relative paths are read from the config's folder. `THOR_CONFIG` names another file, and `none` skips it. An unknown key stops the tool.
 
 | variable / flag | default | |
 |---|---|---|
@@ -283,6 +283,8 @@ Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`
 | `THOR_PROFILE` / `-ProfilePath` | the Unreal preset | a profile file: your own leases and process kinds (see Profiles); `builtin` forces the preset |
 | `THOR_GAME_EXE` / `-GameExe` | `-Win64-(Shipping\|Development\|Test\|DebugGame).exe$` | regex for your packaged game's process name |
 | `THOR_AGENT_MARKERS` | — | extra regex that marks a command line as an agent's |
+| `THOR_AGENT_HOSTS` | — | extra regex on an ancestor's exe name or command line that marks a run as an agent's, beside the built-in hosts (claude, codex, cursor-agent, aider). For a harness that sets no marker |
+| `THOR_HUMAN_HOSTS` | — | extra regex on an ancestor's exe name that marks a run as yours, beside explorer, Windows Terminal, Visual Studio, Rider, VS Code and Cursor |
 | `THOR_SCRATCH` / `-ScratchDir` | — | per-agent folders; the cop drops `THOR_COP.txt` in `<dir>\<who>\` when it stops a run or job, releases a lease or raises the alarm. For all but a stopped run, `<who>` is the `-By` root, so `ci.art0` reads `<dir>\ci\` |
 | `THOR_WEBHOOK_URL` | — | the cop POSTs every lease.log line here as JSON (`at`, `event`, `lease`, `by`, `text`, `line`). Environment only, never a file |
 | `THOR_WEBHOOK_ON` | — | regex on the event: only matching lines go to the webhook (e.g. `^(cop-kill\|strike\|job-)`) |

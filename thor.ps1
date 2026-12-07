@@ -30,9 +30,9 @@
 # files are deleted once they are $env:THOR_JOB_DAYS (30) days old; 0 keeps them all.
 #
 # Machine config. %USERPROFILE%\.thor\config.json ($env:THOR_CONFIG names another file; the word none skips it) holds a box's
-# settings, so a caller needs no wrapper to set them: { "dir", "profile", "mutex", "gameExe", "agentMarkers", "jobDays",
-# "scratch" }, each standing in for its THOR_* variable (THOR_DIR, THOR_PROFILE, THOR_MUTEX, THOR_GAME_EXE,
-# THOR_AGENT_MARKERS, THOR_JOB_DAYS, THOR_SCRATCH). A variable that is set wins over the file, a switch wins over both.
+# settings, so a caller needs no wrapper to set them: { "dir", "profile", "mutex", "gameExe", "agentMarkers", "agentHosts",
+# "humanHosts", "jobDays", "scratch" }, each standing in for its THOR_* variable (THOR_DIR, THOR_PROFILE, THOR_MUTEX,
+# THOR_GAME_EXE, THOR_AGENT_MARKERS, THOR_AGENT_HOSTS, THOR_HUMAN_HOSTS, THOR_JOB_DAYS, THOR_SCRATCH). A variable that is set wins over the file, a switch wins over both.
 # Relative paths are read from the config's folder. Any other key, or a file that isn't JSON, stops the tool (a leftover
 # "trafficScript" key from older versions is ignored).
 #
@@ -120,8 +120,10 @@
 #     the editor, never a commandlet (those write assets). -CopLenient lets the oldest uncovered run be when nobody holds
 #     the gpu lease;
 #   - "agent" = the command line carries an automation marker (bRemoteExecution=False, -ExecCmds=, -abslog=, -log=,
-#     -ResX=, or your own via $env:THOR_AGENT_MARKERS), or a known agent host (claude.exe, codex, cursor) is up its parent
-#     chain. Runs under explorer, Windows Terminal, Visual Studio, Rider or VS Code are yours and never stopped;
+#     -ResX=, or your own via $env:THOR_AGENT_MARKERS), or a known agent host (claude.exe, codex, cursor; add yours with
+#     $env:THOR_AGENT_HOSTS, a regex on an ancestor's exe name or command line) is up its parent chain. Runs under explorer,
+#     Windows Terminal, Visual Studio, Rider or VS Code (add yours with $env:THOR_HUMAN_HOSTS, a regex on the exe name)
+#     are yours and never stopped;
 #   - covered = the gpu lease's pid, its child pid, or any descendant. A gpu lease with no pid covers the oldest uncovered
 #     run started after it was taken;
 #   - a stop is logged (cop-kill) and the reason + the fix are appended to the run's -abslog file and, with -ScratchDir,
@@ -250,7 +252,7 @@ $script:BoundKeys = @($PSBoundParameters.Keys)
 $CfgPath = if ($env:THOR_CONFIG) { [string]$env:THOR_CONFIG } elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.thor\config.json' } else { '' }
 if ($CfgPath -and $CfgPath -ne 'none' -and (Test-Path -LiteralPath $CfgPath -PathType Leaf)) {
     $cfgMap = [ordered]@{ dir = 'THOR_DIR'; profile = 'THOR_PROFILE'; mutex = 'THOR_MUTEX'; gameExe = 'THOR_GAME_EXE'; agentMarkers = 'THOR_AGENT_MARKERS'
-        jobDays = 'THOR_JOB_DAYS'; scratch = 'THOR_SCRATCH' }
+        agentHosts = 'THOR_AGENT_HOSTS'; humanHosts = 'THOR_HUMAN_HOSTS'; jobDays = 'THOR_JOB_DAYS'; scratch = 'THOR_SCRATCH' }
     $cfgPaths = @('dir', 'profile', 'scratch')
     try { $cfg = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $CfgPath).Path) | ConvertFrom-Json }
     catch { Write-Host "thor: config $CfgPath`: not valid JSON: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
@@ -1118,21 +1120,41 @@ function Gate-Reason($J) {
     if ($g.unnamed -or @($hit | Where-Object { $_.unnamed }).Count) { $why += '; a job that names no project counts as every project (name its .uproject in the job or its script, or submit -NoGate)' }
     return $why
 }
+function Gate-Look($J, [string]$Name) {
+    # Gate-Reason that can't fail silently. A first error holds the job one pass and is logged; an error on a later look lets
+    # it through, logged once, so a broken check costs one pass and never strands the queue. Returns @{ why; err } where err
+    # is the job's new gateErr ('' clears it on a good look; 'let through' stays, so the job is not held again), for the caller to save.
+    try { $w = [string](Gate-Reason $J); return @{ why = $w; err = '' } }
+    catch {
+        $msg = Short ([string]$_.Exception.Message) 120
+        if ([string]$J.gateErr -eq 'let through') { return @{ why = ''; err = 'let through' } }
+        if ([string]$J.gateErr) {
+            Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed again, letting it through: $msg"
+            return @{ why = ''; err = 'let through' }
+        }
+        Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed, holding it one pass: $msg"
+        return @{ why = "the gate check failed ($msg); holding one pass"; err = $msg }
+    }
+}
 function Gate-Recheck([string]$Id) {
     # The runner's second look, after its quiet wait and before its take: what started on the box meanwhile may clash.
     if (-not (Gate-On) -or -not $Id) { return '' }
     $j = Read-Job $Id
     if (-not $j) { return '' }
     $script:GateProcs = $null; $script:GateRun = Gate-Running $Id
-    try { return (Gate-Reason $j) } catch { return '' } finally { $script:GateRun = $null }
+    try {
+        $r = Gate-Look $j ([string]$j.lease)
+        if ([string]$j.gateErr -ne $r.err) { [void](Set-Job $Id @{ gateErr = $r.err }) }
+        return $r.why
+    } finally { $script:GateRun = $null }
 }
 function Gate-Hold([string]$Name, $E) {
     # Under the lease mutex: true while a same-project clash runs. Parks or unparks the job's queue entry and says why once per change.
     $j = Read-Job ([string]$E.job)
     if (-not $j) { return $false }
     if ([string]$j.state -ne 'queued') { return $false }   # a runner parked on the gate after its quiet wait looks for itself (Gate-Recheck)
-    $why = ''
-    try { $why = Gate-Reason $j } catch { $why = '' }
+    $r = Gate-Look $j $Name; $why = $r.why
+    if ([string]$j.gateErr -ne $r.err) { $j | Add-Member -NotePropertyName gateErr -NotePropertyValue $r.err -Force; Write-Job $j }
     if ([string]$j.gate -ne $why) {
         $j | Add-Member -NotePropertyName gate -NotePropertyValue $why -Force; Write-Job $j
         if ($why) { Log-Line "gate $Name $($j.runBy) job $($j.id) waits: $why" } else { Log-Line "gate $Name $($j.runBy) job $($j.id) clear" }
@@ -1184,6 +1206,7 @@ function Dispatch-Pass {
         if (-not $go) { continue }
         $host1 = (Get-Process -Id $PID).Path
         if ($host1 -notmatch '(?i)pwsh\.exe$|powershell\.exe$') { $host1 = (Get-Command pwsh -ErrorAction SilentlyContinue).Source }
+        if (-not $host1) { $wp = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'; if (Test-Path -LiteralPath $wp) { $host1 = $wp } }
         # Detached through WMI under a headless console: no window, and no inherited pipes, so a `submit` that starts a job at
         # once returns at once (a plain child would hold the caller's output pipe open until the job ended).
         $pf = if ($ProfileArg) { ' -ProfilePath ' + (Quote-Arg $ProfileArg) } else { '' }
@@ -1191,6 +1214,7 @@ function Dispatch-Pass {
         $ca = @{ CommandLine = $cl }
         if ($go.cwd -and (Test-Path -LiteralPath $go.cwd)) { $ca.CurrentDirectory = [string]$go.cwd }
         try {
+            if (-not $host1) { throw 'no PowerShell host to run it (pwsh is not on PATH and Windows PowerShell is missing)' }
             $cr = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments $ca -ErrorAction Stop
             if ($cr.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($cr.ReturnValue)" }
             [void](Set-Job $go.id @{ runPid = [int]$cr.ProcessId; runPidStart = Pid-Stamp ([int]$cr.ProcessId) }); $begun += $go
@@ -1228,7 +1252,7 @@ function Stop-Tree([int]$Root) {
     # Kills a process and every descendant, deepest first. A child whose parent was reused (younger parent) is not followed.
     $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction SilentlyContinue)
     $kids = @{}; $born = @{}
-    foreach ($p in $all) { $born[[int]$p.ProcessId] = $p.CreationDate; $k = [int]$p.ParentProcessId; if (-not $kids.ContainsKey($k)) { $kids[$k] = @() }; $kids[$k] += [int]$p.ProcessId }
+    foreach ($p in $all) { $born[[int]$p.ProcessId] = $p.CreationDate; $k = [int]$p.ParentProcessId; if (-not $kids.ContainsKey($k)) { $kids[$k] = New-Object Collections.Generic.List[int] }; $kids[$k].Add([int]$p.ProcessId) }
     # A root that is gone has no tree of its own: whatever still names its pid as parent is some other process's orphan.
     if (-not $born[$Root]) { return }
     $order = New-Object Collections.Generic.List[int]; $stack = New-Object Collections.Generic.Stack[int]; $stack.Push($Root)
@@ -1243,7 +1267,9 @@ function Stop-JobTree($Jb) {
     # output logs open), so the runner releases the lease itself; then the runner, if it is still there.
     # Only the job's own processes: a pid is checked against its start stamp (or, in an older file, the job's dispatch time).
     if ($Jb.childPid -and (Pid-Is ([int]$Jb.childPid) ([string]$Jb.childPidStart) $Jb.started)) { Stop-Tree ([int]$Jb.childPid) }
-    Start-Sleep -Seconds 3
+    # Up to 3 s for the runner to see its command gone, report and exit; done as soon as it has.
+    $t0 = [DateTime]::UtcNow
+    while (([DateTime]::UtcNow - $t0).TotalSeconds -lt 3 -and $Jb.runPid -and (Pid-Is ([int]$Jb.runPid) ([string]$Jb.runPidStart) $Jb.started)) { Start-Sleep -Milliseconds 250 }
     if ($Jb.runPid -and (Pid-Is ([int]$Jb.runPid) ([string]$Jb.runPidStart) $Jb.started)) {
         # runPid is the headless console; its runner is the pwsh under it.
         $rs = (Get-Process -Id ([int]$Jb.runPid) -ErrorAction SilentlyContinue).StartTime
@@ -1538,7 +1564,7 @@ function Wait-Lease([string]$Name, [int]$Min, [int]$TiePid, [DateTime]$Deadline,
         }
     }
 }
-$script:CpuSeen = @{}
+$script:CpuSeen = @{}; $script:CpuPruned = [DateTime]::UtcNow
 function Proc-Cpu([int]$ProcId) {
     # CPU seconds a process has used so far, or $null when it can't be read (gone, or no access).
     if ($Fixture) { $i = $script:Info[$ProcId]; if ($i -and $null -ne $i.cpu) { return [double]$i.cpu }; return $null }
@@ -1555,7 +1581,13 @@ function Proc-Working([int]$ProcId) {
     if ($null -eq $cpu) { return $true }
     $st = if ($script:Info[$ProcId]) { ([DateTime]$script:Info[$ProcId].started).Ticks } else { 0 }
     $key = "$ProcId/$st"; $now = [DateTime]::UtcNow; $seen = $script:CpuSeen[$key]
-    if (-not $seen -or $cpu - $seen.cpu -ge $IdleCpuSec -or $cpu -lt $seen.cpu) { $script:CpuSeen[$key] = @{ cpu = $cpu; at = $now }; return $true }
+    # A long-running cop forgets processes it has not asked about for an hour (gone, or no longer anyone's business).
+    if (($now - $script:CpuPruned).TotalMinutes -ge 10) {
+        $script:CpuPruned = $now
+        foreach ($k in @($script:CpuSeen.Keys)) { if (($now - $script:CpuSeen[$k].q).TotalMinutes -ge 60) { $script:CpuSeen.Remove($k) } }
+    }
+    if (-not $seen -or $cpu - $seen.cpu -ge $IdleCpuSec -or $cpu -lt $seen.cpu) { $script:CpuSeen[$key] = @{ cpu = $cpu; at = $now; q = $now }; return $true }
+    $seen.q = $now
     return ($now - $seen.at).TotalMinutes -lt $IdleCpuMin
 }
 function Tree-Working([int]$Root, [hashtable]$Seen = @{}) {
@@ -1570,7 +1602,7 @@ function Lease-Busy([string]$Name, $L, $Procs) {
     # is working (Proc-Working: CPU moved in the last -IdleCpuMin). A false yes only keeps a lease a while longer.
     # A job's command holds its lease while it lives, working or not: a running job is never released. Its cap and alarm handle a hang.
     if ($L.childPid -and [string]$L.childPidStart -and (Pid-Is ([int]$L.childPid) ([string]$L.childPidStart)) -and (Lease-Job $L @('running'))) { return $true }
-    if ($L.childPid -and (Get-Process -Id ([int]$L.childPid) -ErrorAction SilentlyContinue) -and (Tree-Working ([int]$L.childPid))) { return $true }
+    if ($L.childPid -and (Pid-Is ([int]$L.childPid) ([string]$L.childPidStart) $L.taken) -and (Tree-Working ([int]$L.childPid))) { return $true }
     $lt = $Traits.leases[$Name]
     if (-not $lt) { return $true }
     if (@($Procs | Where-Object { -not $_.idle -and ($_.kind -in $lt.busy -or ($_.kind -in $lt.busyCpp -and $_.cpp)) -and (Proc-Working $_.pid) }).Count) { return $true }
@@ -1603,6 +1635,9 @@ function Reap-Pass($Procs, $Leases) {
             $gone = With-Lock {
                 $cur = Read-Lease $n
                 if (-not $cur -or $cur.by -ne $L.by -or [string]$cur.taken -ne [string]$L.taken -or -not $cur.idleSince) { return $false }
+                # A command started since the look (the cheap half of Lease-Busy): not idle after all.
+                if ([string]$cur.childPid -ne [string]$L.childPid) { return $false }
+                if ($cur.childPid -and [string]$cur.childPidStart -and (Pid-Is ([int]$cur.childPid) ([string]$cur.childPidStart)) -and (Lease-Job $cur @('running'))) { return $false }
                 if (-not (Waiting-Count (Live-Queue $n ([string]$L.by))) -and -not ($ReleaseIdleMin -gt 0 -and $idleMin -ge $ReleaseIdleMin)) { return $false }   # the waiter may have gone since the look
                 Remove-Lease $n; Log-Line "reap $n $($L.by) ($why)"; return $true
             }
@@ -1888,7 +1923,9 @@ function Origin($P) {
     if (Is-AgentRun $P.full) { return 'agent' }
     foreach ($a in (Ancestors $P.pid)) {
         if ($a.name -match '(?i)^(claude|codex|cursor-agent|aider)\.exe$' -or $a.cmd -match '(?i)\\Claude Extensions\\|@anthropic-ai[\\/]claude-code|@openai[\\/]codex') { return 'agent' }
+        if ($env:THOR_AGENT_HOSTS -and ($a.name -match $env:THOR_AGENT_HOSTS -or $a.cmd -match $env:THOR_AGENT_HOSTS)) { return 'agent' }
         if ($a.name -match '(?i)^(explorer|WindowsTerminal|devenv|rider64|Code|Cursor)\.exe$') { return 'human' }
+        if ($env:THOR_HUMAN_HOSTS -and $a.name -match $env:THOR_HUMAN_HOSTS) { return 'human' }
     }
     return 'unknown'
 }
@@ -2144,7 +2181,7 @@ function Sink-Pass {
         if ($ev.event -in @('cop-kill', 'strike') -and $ev.by -match '^\d+$' -and $ev.text -match '^(\S+)\s*(.*)$') { $ev.pid = $ev.by; $ev.by = $Matches[1]; $ev.text = $Matches[2] }
         foreach ($h in $Hooks) { if ($ev.event -match [string]$h.on) { Run-Hook $h $ev; $n++ } }
         if ($wh -and (-not $env:THOR_WEBHOOK_ON -or $ev.event -match $env:THOR_WEBHOOK_ON)) { Post-Hook $wh $ev; $n++ }
-        if ($Toast -and ($ev.event -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long)' -or $ln -match ' forced')) { $toasts += Short "$($ev.event) $($ev.lease) $($ev.by) $($ev.text)" 160 }
+        if ($Toast -and ($ev.event -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long|gate-error)' -or $ln -match ' forced')) { $toasts += Short "$($ev.event) $($ev.lease) $($ev.by) $($ev.text)" 160 }
     }
     if ($toasts.Count) {
         $title = if ($toasts.Count -gt 1) { "THOR traffic: $($toasts.Count) changes" } else { 'THOR traffic' }
@@ -2154,12 +2191,18 @@ function Sink-Pass {
 }
 function Board-Model {
     $m = @{ now = [DateTime]::UtcNow }
-    $m.gpu = Get-Gpu 2; $m.procs = Get-Procs; $m.leases = Get-Leases
-    if ($script:CopOn) {
-        $cp = Cop-Pass $m.procs $m.leases
-        if ($cp.killed.Count) { $script:CopKills += $cp.killed.Count; Start-Sleep -Milliseconds 800; $m.procs = Get-Procs; $m.gpu = Get-Gpu 2 }
+    $m.gpu = Get-Gpu 2; $m.leases = Get-Leases
+    # The cop's passes each stand alone: one that throws skips only itself. Without a process list the cop and the reaper
+    # skip the frame (they would judge an empty box); cap, preempt, alarm, dispatch and sinks still run.
+    $m.procsOk = $true
+    try { $m.procs = Get-Procs } catch { if (-not $script:CopOn) { throw }; $m.procs = @(); $m.procsOk = $false; Cop-Err 'procs' $_ }
+    if ($script:CopOn -and $m.procsOk) {
+        try {
+            $cp = Cop-Pass $m.procs $m.leases
+            if ($cp.killed.Count) { $script:CopKills += $cp.killed.Count; Start-Sleep -Milliseconds 800; $m.procs = Get-Procs; $m.gpu = Get-Gpu 2 }
+        } catch { Cop-Err 'cop' $_ }
     }
-    if ($script:CopOn) { try { if ((Reap-Pass $m.procs $m.leases).Count) { $m.leases = Get-Leases } } catch { Cop-Err 'reap' $_ } }
+    if ($script:CopOn -and $m.procsOk) { try { if ((Reap-Pass $m.procs $m.leases).Count) { $m.leases = Get-Leases } } catch { Cop-Err 'reap' $_ } }
     if ($script:CopOn) { try { if (@(Cap-Pass $m.leases).Count) { $m.leases = Get-Leases; $m.procs = Get-Procs } } catch { Cop-Err 'cap' $_ } }
     if ($script:CopOn) { try { if (@(Preempt-Pass $m.leases).Count) { $m.leases = Get-Leases; $m.procs = Get-Procs } } catch { Cop-Err 'preempt' $_ } }
     if ($script:CopOn) { try { if (@(Alarm-Pass $m.leases).Count) { $m.leases = Get-Leases } } catch { Cop-Err 'alarm' $_ } }
@@ -2483,6 +2526,7 @@ function Show-Toast([string]$Title, [string[]]$Lines) {
 function Watch-Alerts($M) {
     # Compares this pass with the last and toasts what changed. The first pass only primes.
     $al = $script:Al; $ev = New-Object Collections.Generic.List[string]; $now = $M.now
+    $liveOver = @{}; $liveLate = @{}
     foreach ($n in $Names) {
         $x = $M.leases[$n]; $up = $n.ToUpper()
         $cur = if ($x.state -eq 'live') { [string]$x.lease.by } else { '' }
@@ -2496,12 +2540,12 @@ function Watch-Alerts($M) {
         $al.prev[$n] = $cur
         if ($cur) {
             $eta = if ($x.lease.eta) { To-Utc $x.lease.eta } else { To-Utc $x.lease.until }
-            $ok = "$n|$cur|$($x.lease.taken)"
+            $ok = "$n|$cur|$($x.lease.taken)"; $liveOver[$ok] = 1
             if ($eta -le $now -and -not $al.over.ContainsKey($ok)) { $al.over[$ok] = 1; $ev.Add("$up lease: $cur is past its estimate") }
         }
         foreach ($qe in @($M.queues[$n])) {
             if (-not $qe -or $qe.job) { continue }
-            $lk = "$n|$($qe.by)|$($qe.nextCheck)"
+            $lk = "$n|$($qe.by)|$($qe.nextCheck)"; $liveLate[$lk] = 1
             if ((To-Utc $qe.nextCheck) -lt $now -and -not $al.late.ContainsKey($lk)) { $al.late[$lk] = 1; $ev.Add("$up queue: $($qe.by) is LATE checking back (drops at $(Local-Hm $qe.until))") }
         }
     }
@@ -2516,8 +2560,15 @@ function Watch-Alerts($M) {
             if ($cmp -eq 0 -and $al.logSeen -and $al.logSeen.Contains($ln)) { continue }
             if ($cmp -gt 0) { $al.logAt = $ts; $al.logSeen = New-Object 'Collections.Generic.HashSet[string]' }
             [void]$al.logSeen.Add($ln)
-            if ($vb -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long)' -or $ln -match ' forced') { $ev.Add((Short ("$vb " + ($ln -replace '^\S+ \S+ ', '')) 160)) }
+            if ($vb -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long|gate-error)' -or $ln -match ' forced') { $ev.Add((Short ("$vb " + ($ln -replace '^\S+ \S+ ', '')) 160)) }
         }
+    }
+    # Keys for leases, waiters and runs that are gone go too, or a board left open for weeks grows without end.
+    foreach ($k in @($al.over.Keys)) { if (-not $liveOver.ContainsKey($k)) { $al.over.Remove($k) } }
+    foreach ($k in @($al.late.Keys)) { if (-not $liveLate.ContainsKey($k)) { $al.late.Remove($k) } }
+    if ($M.procsOk -ne $false) {
+        $liveRun = @{}; foreach ($p in @($M.procs)) { $liveRun["$($p.pid)|$($p.started)"] = 1 }
+        foreach ($k in @($al.bad.Keys)) { if (-not $liveRun.ContainsKey($k)) { $al.bad.Remove($k) } }
     }
     # runs no lease covers
     foreach ($p in @($M.procs)) {
@@ -2965,7 +3016,7 @@ switch ($Verb) {
         exit $code
     }
     'stats' {
-        $root =if ($By) { Lane-Root ($By.Trim().ToLower()) } else { '' }
+        $root = if ($By) { Lane-Root ($By.Trim().ToLower()) } else { '' }
         $all = @(Recent-Jobs ([int][Math]::Ceiling($Days * 24)) | Where-Object { -not $root -or (Lane-Root ([string]$_.by)) -eq $root })
         $kinds = @(Job-Stats $Days $root)
         $ran = 0; foreach ($r in $kinds) { $ran += [int]$r.n }

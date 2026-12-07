@@ -143,6 +143,47 @@ try {
     Check 'a take waits on the renamed lock held by another process' ($took -ge 2)
     Remove-Item Env:\THOR_MUTEX, Env:\THOR_GATE_TEST_THOR, Env:\THOR_GATE_TEST_DIR -ErrorAction SilentlyContinue
 
+    # A gate check that throws holds the job one pass, logged; a second failure in a row lets it through, logged.
+    $script:D = New-Dir 'gate-error'
+    $src = [IO.File]::ReadAllText($thor); $mark = '# ---- verbs ---'
+    if ($src.IndexOf($mark) -lt 0) { throw 'no verbs marker in the tool' }
+    $thrower = Join-Path $base 'thor_gate_throws.ps1'
+    [IO.File]::WriteAllText($thrower, $src.Replace($mark, "function Gate-Reason(`$J) { throw 'gate probe broke' }`r`n" + $mark), $U8)
+    $realThor = $thor; $thor = $thrower
+    try {
+        [void](T submit build -By ci -Exe cmd.exe -ArgList '/c exit 0 & rem Build.bat OutpostEditor Win64 C:\Proj\Outpost\Outpost.uproject' -Fixture $editorBox @quiet)
+        $ej = LastId; $j = Job $ej
+        Check 'a gate check that throws holds the job' ([string]$j.state -eq 'queued' -and [string]$j.gate -match 'gate check failed \(gate probe broke\); holding one pass')
+        Check 'the failed check is logged' ((Log) -match "gate-error build ci\.j1 job $([regex]::Escape($ej)) the gate check failed, holding it one pass: gate probe broke")
+        [void](T submit gpu -By ci -Exe cmd.exe -ArgList '/c exit 0' -Fixture $emptyBox @quiet)
+        Check 'a second failure lets it through' ([string](Wait-Job $ej @('done', 'failed')).state -eq 'done')
+        Check 'letting it through is logged once' (([regex]::Matches((Log), "gate-error build ci\.j1 job $([regex]::Escape($ej)) the gate check failed again, letting it through")).Count -eq 1)
+    } finally { $thor = $realThor }
+
+    # THOR_AGENT_HOSTS / THOR_HUMAN_HOSTS: a harness that sets no marker is an agent once named (the cop would stop its run),
+    # and a host named as yours is never one. Judged by a dry-run cop on its own lock, so a live cop on the box is not in the way.
+    $script:D = New-Dir 'hosts'
+    $env:THOR_MUTEX = 'T' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $hostBox = Box 'hosts' @(
+        @{ pid = 301; ppid = 4; name = 'myharness.exe'; agoSec = 900; cmd = 'myharness.exe --task play' },
+        @{ pid = 302; ppid = 301; name = 'UnrealEditor.exe'; agoSec = 600; cmd = 'UnrealEditor.exe C:\Proj\Outpost\Outpost.uproject -game -windowed' })
+    try {
+        [void](T cop -Once -CopDryRun -Fixture $hostBox)
+        Check 'an unnamed harness''s run is not judged an agent''s' ($out -notmatch 'would stop pid 302')
+        $env:THOR_AGENT_HOSTS = '(?i)^myharness\.exe$'
+        [void](T cop -Once -CopDryRun -Fixture $hostBox)
+        Check 'THOR_AGENT_HOSTS makes it an agent''s run' ($out -match 'would stop pid 302')
+        $env:THOR_HUMAN_HOSTS = '(?i)^myharness\.exe$'; $env:THOR_AGENT_HOSTS = '(?i)^nothing-here\.exe$'
+        [void](T cop -Once -CopDryRun -Fixture $hostBox)
+        Check 'THOR_HUMAN_HOSTS keeps it yours' ($out -notmatch 'would stop pid 302')
+        $env:THOR_HUMAN_HOSTS = $null
+        $cfg = Join-Path $base 'hosts-config.json'
+        [IO.File]::WriteAllText($cfg, '{ "agentHosts": "(?i)^myharness\\.exe$" }', $U8)
+        $env:THOR_AGENT_HOSTS = $null; $env:THOR_CONFIG = $cfg
+        [void](T cop -Once -CopDryRun -Fixture $hostBox)
+        Check 'the agentHosts config key does the same' ($out -match 'would stop pid 302')
+    } finally { $env:THOR_CONFIG = 'none'; Remove-Item Env:\THOR_MUTEX, Env:\THOR_AGENT_HOSTS, Env:\THOR_HUMAN_HOSTS -ErrorAction SilentlyContinue }
+
     # The profile's gate is checked.
     $script:D = New-Dir 'profile'
     $bad = Join-Path $base 'bad-gate.json'
