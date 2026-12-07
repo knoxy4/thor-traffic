@@ -357,16 +357,25 @@ covered by the repo's MIT license.
 ## Tests
 
 ```powershell
-pwsh .\tests\run-tests.ps1     # about 470 end-to-end checks in a throwaway state folder, about 15 min; no GPU needed
+pwsh .\tests\run-tests.ps1     # about 480 end-to-end checks in a throwaway state folder, about 25 min; no GPU needed
 ```
 
-CI runs the same suite on `windows-latest`, under PowerShell 7 and Windows PowerShell 5.1. Notes for changing the tool are in `CLAUDE.md`. It includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
+The suite includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
 process list in a copy of `thor.ps1`, on its own mutexes, so it can move the card from noisy to quiet under a waiter that's
 already running, hold the lock on purpose and never stall a live queue. It also includes `tests\cap-tests.ps1`, which uses real
 runners and real process trees in the same kind of copy, with the cap's pad cut to 0.1 min so a cap falls in seconds.
 `tests\cop-tests.ps1` drives the cop's stop path the same way: real sleeper processes, presented as agent, human
 and covered `-game` runs, are stopped or spared for real, with the `cop-kill` line, the `-abslog` note and `THOR_COP.txt` checked.
 Add `-Shell powershell`, to the whole suite or to either of those alone, to check it under Windows PowerShell 5.1.
+
+```powershell
+pwsh .\tests\lint.ps1     # PSScriptAnalyzer (PSScriptAnalyzerSettings.psd1) on every .ps1 and .psd1; ruff (ruff.toml) on thor_hud.py
+```
+
+CI runs the lint on `ubuntu-latest` and the suite on `windows-latest`, under PowerShell 7 and Windows PowerShell 5.1.
+Each test run writes its counts and every failure to the run's summary page and uploads the whole log as the
+`test-log-pwsh` or `test-log-powershell` artifact, kept 90 days, so a run can be checked without access to the Actions API.
+Notes for changing the tool are in `CLAUDE.md`.
 
 ---
 

@@ -33,7 +33,10 @@ pwsh .\tests\cop-tests.ps1                     # a single suite (also: quiet-wai
 
 - The suite needs Windows: CIM, `cmd.exe`, `conhost`, and real processes and mutexes. It needs no GPU. On Linux it stops
   at its third check.
-- CI runs the suite under both shells.
+- CI runs the suite under both shells, publishes each log as an artifact (`test-log-<shell>`) and puts the counts and
+  failures on the run's summary page.
+- `pwsh .\tests\lint.ps1` runs PSScriptAnalyzer and ruff, as CI does. A rule left out of
+  `PSScriptAnalyzerSettings.psd1` or `ruff.toml` says why there; fix a finding rather than adding an exclusion.
 - Suites that stub functions copy `thor.ps1` and insert the stubs before the `# ---- verbs ---` marker, and each suite
   takes its own `THOR_MUTEX`. A new suite should do the same, so it never touches a live queue on the machine it runs on.
 - Every behavior change gets a check.
