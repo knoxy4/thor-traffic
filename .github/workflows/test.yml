@@ -1,6 +1,18 @@
 name: test
 on: [push, pull_request]
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+      - name: Install PSScriptAnalyzer and ruff
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force -Repository PSGallery
+          python3 -m pip install --user ruff==0.16.0
+      - name: Lint
+        shell: pwsh
+        run: ./tests/lint.ps1
   test:
     name: test (${{ matrix.shell }})
     runs-on: windows-latest
@@ -12,4 +24,22 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
       - name: Run end-to-end tests
         shell: pwsh   # the driver; -Shell runs thor.ps1 and every sub-suite under the matrix's PowerShell
-        run: ./tests/run-tests.ps1 -Shell ${{ matrix.shell }}
+        run: |
+          $log = "test-log-${{ matrix.shell }}.txt"
+          ./tests/run-tests.ps1 -Shell ${{ matrix.shell }} *>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          # The run's record, readable without the Actions API: the counts and every failure on the run page, the whole log as an artifact.
+          $lines = Get-Content $log
+          $total = @($lines | Where-Object { $_ -match '^\d+ passed, \d+ failed$' }) | Select-Object -Last 1
+          $fails = @($lines | Where-Object { $_ -like 'FAIL *' })
+          $sum = @("## ${{ matrix.shell }}: $total", '', "Commit ``$env:GITHUB_SHA``, exit code $code.")
+          if ($fails.Count) { $sum += ''; $sum += ($fails | ForEach-Object { "- $_" }) }
+          $sum -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit $code
+      - name: Publish the test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: test-log-${{ matrix.shell }}
+          path: test-log-${{ matrix.shell }}.txt
+          retention-days: 90

@@ -459,7 +459,6 @@ if ($Lease) {
 $CardLease = [string]($Names | Where-Object { $Traits.leases[$_].card } | Select-Object -First 1)
 $NeverStop = @($Traits.kinds.Keys | Where-Object { $Traits.kinds[$_].neverStop })
 $BuildKinds = @($Names | ForEach-Object { $Traits.leases[$_].busyCpp } | Where-Object { $_ } | Select-Object -Unique)
-$StrikeKinds = @($Names | ForEach-Object { $Traits.leases[$_].strike } | Where-Object { $_ } | Select-Object -Unique)
 $script:Struck = @{}
 $DefaultMin = @{}; foreach ($n in $Names) { $DefaultMin[$n] = $Traits.leases[$n].minutes }
 $LeaseDir = Join-Path $Dir 'leases'
