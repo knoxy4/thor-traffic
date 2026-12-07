@@ -80,8 +80,11 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $hasId = @($m.PSObject.Properties.Name) -contains 'id'; $id = $m.id
     switch ([string]$m.method) {
         'initialize' {
-            $pv = if ($m.params -and $m.params.protocolVersion) { [string]$m.params.protocolVersion } else { '2025-06-18' }
-            Reply $id ([ordered]@{ protocolVersion = $pv; capabilities = [ordered]@{ tools = @{} }; serverInfo = [ordered]@{ name = 'thor-traffic'; version = '1.2.0' } })
+            # The client's version when this server speaks it, else the newest it does (the client then decides whether to go on).
+            $known = @('2025-06-18', '2025-03-26', '2024-11-05')
+            $want = if ($m.params -and $m.params.protocolVersion) { [string]$m.params.protocolVersion } else { '' }
+            $pv = if ($want -in $known) { $want } else { $known[0] }
+            Reply $id ([ordered]@{ protocolVersion = $pv; capabilities = [ordered]@{ tools = @{} }; serverInfo = [ordered]@{ name = 'thor-traffic'; version = '1.2.1' } })
         }
         'ping' { Reply $id @{} }
         'tools/list' {

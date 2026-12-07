@@ -493,15 +493,19 @@ function IsoFine([DateTime]$T) { $T.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm
 function Mins([DateTime]$T) { [int][Math]::Max(0, [Math]::Ceiling(($T - [DateTime]::UtcNow).TotalMinutes)) }
 function Write-State([string]$Path, [string]$Text) {
     # A whole state file at once: written beside it and renamed over it (one atomic rename on NTFS), so a reader outside the
-    # lock never sees half a file or none. Windows PowerShell 5.1 has no overwriting move, and there, or if a reader holds the
-    # file open, a plain write (what it always was) does it; the readers retry once for that.
+    # lock never sees half a file or none. Windows PowerShell 5.1 has no overwriting move: there a plain write (what it always
+    # was) does it, and so it does when a reader holds the file open; the readers retry once for that. Any other failure (a full
+    # disk) leaves the old file as it was and throws: a plain write would truncate it first and could leave it empty.
+    if (-not $script:MoveOver) { [IO.File]::WriteAllText($Path, $Text, $Utf8); return }
     $tmp = "$Path.$PID.tmp"
-    try {
-        if (-not $script:MoveOver) { throw 'no overwriting move' }
-        [IO.File]::WriteAllText($tmp, $Text, $Utf8)
-        [IO.File]::Move($tmp, $Path, $true)
-    } catch {
+    try { [IO.File]::WriteAllText($tmp, $Text, $Utf8) }
+    catch { try { [IO.File]::Delete($tmp) } catch {}; throw }
+    try { [IO.File]::Move($tmp, $Path, $true) }
+    catch {
         try { [IO.File]::Delete($tmp) } catch {}
+        $ex = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        $shared = $ex -is [UnauthorizedAccessException] -or ($ex -is [IO.IOException] -and ($ex.HResult -band 0xFFFF) -in @(32, 33))
+        if (-not $shared) { throw }
         [IO.File]::WriteAllText($Path, $Text, $Utf8)
     }
 }
@@ -1125,25 +1129,28 @@ function Gate-Look($J, [string]$Name) {
     # it through, logged once, so a broken check costs one pass and never strands the queue. Returns @{ why; err } where err
     # is the job's new gateErr ('' clears it on a good look; 'let through' stays, so the job is not held again), for the caller to save.
     try { $w = [string](Gate-Reason $J); return @{ why = $w; err = '' } }
-    catch {
-        $msg = Short ([string]$_.Exception.Message) 120
-        if ([string]$J.gateErr -eq 'let through') { return @{ why = ''; err = 'let through' } }
-        if ([string]$J.gateErr) {
-            Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed again, letting it through: $msg"
-            return @{ why = ''; err = 'let through' }
-        }
-        Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed, holding it one pass: $msg"
-        return @{ why = "the gate check failed ($msg); holding one pass"; err = $msg }
+    catch { return (Gate-Failed $J $Name $_) }
+}
+function Gate-Failed($J, [string]$Name, $E) {
+    # Gate-Look's answer to a check that threw (see there).
+    $msg = Short ([string]$E.Exception.Message) 120
+    if ([string]$J.gateErr -eq 'let through') { return @{ why = ''; err = 'let through' } }
+    if ([string]$J.gateErr) {
+        Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed again, letting it through: $msg"
+        return @{ why = ''; err = 'let through' }
     }
+    Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed, holding it one pass: $msg"
+    return @{ why = "the gate check failed ($msg); holding one pass"; err = $msg }
 }
 function Gate-Recheck([string]$Id) {
     # The runner's second look, after its quiet wait and before its take: what started on the box meanwhile may clash.
     if (-not (Gate-On) -or -not $Id) { return '' }
     $j = Read-Job $Id
     if (-not $j) { return '' }
-    $script:GateProcs = $null; $script:GateRun = Gate-Running $Id
     try {
-        $r = Gate-Look $j ([string]$j.lease)
+        # A process list or job file that can't be read is the gate check failing too: held one pass, then let through.
+        $script:GateProcs = $null
+        $r = try { $script:GateRun = Gate-Running $Id; Gate-Look $j ([string]$j.lease) } catch { Gate-Failed $j ([string]$j.lease) $_ }
         if ([string]$j.gateErr -ne $r.err) { [void](Set-Job $Id @{ gateErr = $r.err }) }
         return $r.why
     } finally { $script:GateRun = $null }
@@ -1174,9 +1181,9 @@ function Dispatch-Pass {
     # call from any process: queued -> starting flips under the lease mutex, so a job starts once. Also settles jobs whose runner
     # died and queued jobs that fell out of the queue. The runner is `run -JobId` (waits for a quiet GPU, takes the lease tied to
     # itself, starts the command, releases, records the exit code).
-    try { [void](Roll-Log) } catch {}
+    try { [void](Roll-Log) } catch { Cop-Err 'roll' $_ }
     if (-not (Test-Path -LiteralPath $JobDir)) { return @() }
-    try { [void](Prune-Jobs) } catch {}
+    try { [void](Prune-Jobs) } catch { Cop-Err 'prune' $_ }
     $begun = @()
     $script:GateRun = $null; $script:GateProcs = $null
     # The gate needs the process list, which takes seconds on a busy box, so it is read before the lock (a pass's view is seconds old anyway).
@@ -1386,6 +1393,16 @@ function Probe-Idle([string]$Kind) {
     $script:ProbeSeen[$Kind] = @{ at = [DateTime]::UtcNow; idle = $idle }
     return $idle
 }
+function Kind-Of([string]$Leaf, [string]$Full) {
+    # The profile's first rule that fits an exe name and its whole command line: @{ kind; cpp }, kind $null when none does.
+    # The one copy: the cop (Get-Procs), check and free must never disagree about what a process is.
+    foreach ($r in $Traits.rules) {
+        if (-not $r.name -or $Leaf -notmatch $r.name) { continue }
+        if ($r.cmd -and $Full -notmatch $r.cmd) { continue }
+        return @{ kind = [string]$r.kind; cpp = [bool]$r.cpp }
+    }
+    return @{ kind = $null; cpp = $false }
+}
 function Get-Procs {
     if ($Fixture) {
         # Demo/test replay: processes from the fixture, start times relative to now (agoSec).
@@ -1401,12 +1418,7 @@ function Get-Procs {
             cpu = $(if ($Fixture -and $p.PSObject.Properties['CpuSec']) { $p.CpuSec } else { $null }) }
     }
     $out = foreach ($p in $all) {
-        $n = [string]$p.Name; $c = [string]$p.CommandLine; $k = $null; $cpp = $false
-        foreach ($r in $Traits.rules) {
-            if (-not $r.name -or $n -notmatch $r.name) { continue }
-            if ($r.cmd -and $c -notmatch $r.cmd) { continue }
-            $k = $r.kind; $cpp = [bool]$r.cpp; break
-        }
+        $n = [string]$p.Name; $c = [string]$p.CommandLine; $km = Kind-Of $n $c; $k = $km.kind; $cpp = $km.cpp
         if ($k) { [pscustomobject]@{ kind = $k; cpp = $cpp; idle = (Probe-Idle $k); pid = [int]$p.ProcessId; name = $n; cmd = (Short-Cmd $n $c); full = $c; started = $(if ($p.CreationDate) { ([DateTime]$p.CreationDate).ToUniversalTime() } else { [DateTime]::UtcNow }) } }
     }
     return @($out)
@@ -1708,14 +1720,7 @@ function Lane-Break($Over, [string]$Name) {
 function Asset-Writer([int]$Root, $Procs) {
     # A commandlet or an editor in the tree under $Root, from Get-Procs' table. A -game run isn't one: the cop already stops those, and it writes no assets.
     foreach ($p in @($Procs | Where-Object { $_.kind -in $NeverStop })) {
-        $cur = $p.pid
-        for ($i = 0; $i -lt 32; $i++) {
-            if ($cur -eq $Root) { return $p }
-            $me = $script:Info[$cur]; if (-not $me) { break }
-            $par = $script:Info[$me.parent]
-            if (-not $par -or $me.parent -eq $cur -or $par.started -gt $me.started) { break }
-            $cur = $me.parent
-        }
+        if ($p.pid -eq $Root -or @(Walk-Up $p.pid) -contains $Root) { return $p }
     }
     return $null
 }
@@ -1748,7 +1753,7 @@ function Cap-Pass($Leases) {
         if ($j.overCap) { return $out }
         $what = "$($writer.kind) pid $($writer.pid) in its tree, not stopped"
         if ($CopDryRun) { Say "would log over-cap for job $($j.id) ($what): $over" Yellow; return $out }
-        if (Set-Job $j.id @{ overCap = Now-Iso } @('running')) { Log-Line "over-cap gpu $($L.by) job $($j.id) ($what`: $over)" }
+        if (Set-Job $j.id @{ overCap = Now-Iso } @('running')) { Log-Line "over-cap $CardLease $($L.by) job $($j.id) ($what`: $over)" }
         $out += @{ job = $j.id; by = $L.by; stopped = $false; why = "$what`: $over" }
         return $out
     }
@@ -1764,7 +1769,7 @@ function Cap-Pass($Leases) {
         if (-not $jn -or [string]$jn.state -ne 'running' -or -not (Pid-Is ([int]$j.childPid) ([string]$j.childPidStart) $j.started)) { return $false }
         if (-not (Waiting-Count (Live-Queue $CardLease ([string]$L.by)))) { return $false }   # stopped only for someone still waiting
         $jn.state = 'overrun'; $jn.ended = Now-Iso; $jn.why = "stopped by the cop at its overrun cap: $over"; Write-Job $jn
-        Log-Line "job-overrun gpu $($L.by) job $($j.id) ($over)"
+        Log-Line "job-overrun $CardLease $($L.by) job $($j.id) ($over)"
         return $true
     }
     if (-not $marked) { return $out }
@@ -1868,13 +1873,9 @@ function Lease-Of([int]$P, $LeasePids) {
     # Every lease covering a process: held by its own pid or by any live ancestor, joined with " + ". All of them, not the
     # nearest: an editor lease on the parent must not hide the gpu lease on the launcher above it. A parent younger than
     # its child is a reused pid, and the chain ends there.
-    $tags = New-Object Collections.Generic.List[string]; $cur = $P
-    for ($i = 0; $i -lt 32 -and $cur; $i++) {
+    $tags = New-Object Collections.Generic.List[string]
+    foreach ($cur in @(@($P) + @(Walk-Up $P))) {
         if ($LeasePids.ContainsKey($cur)) { foreach ($t in ([string]$LeasePids[$cur] -split ' \+ ')) { if ($t -and -not $tags.Contains($t)) { $tags.Add($t) } } }
-        $me = $script:Info[$cur]; if (-not $me) { break }
-        $pp = [int]$me.parent; $par = $script:Info[$pp]
-        if (-not $par -or $pp -eq $cur -or $par.started -gt $me.started) { break }
-        $cur = $pp
     }
     if ($tags.Count) { return ($tags -join ' + ') }
     return $null
@@ -1905,16 +1906,22 @@ function Is-AgentRun([string]$Cmd) {
     if ($env:THOR_AGENT_MARKERS -and $Cmd -match $env:THOR_AGENT_MARKERS) { return $true }
     return $Cmd -match '(?i)bRemoteExecution=False|-ExecCmds=|-abslog=|(^|\s)-log=|-ResX='
 }
-function Ancestors([int]$P, [int]$Depth = 10) {
-    # Live ancestors from Get-Procs' table. A parent must be older than its child, else the pid was reused and the chain ends.
-    $out = @(); $cur = $P
-    for ($i = 0; $i -lt $Depth; $i++) {
+function Walk-Up([int]$P, [int]$Depth = 32) {
+    # The pids of $P's live ancestors, nearest first, from Get-Procs' table. A parent must be older than its child, else the
+    # pid was reused and the chain ends there. The one walk: coverage, the cop, check and the cap must agree on a chain.
+    # (My-Tree walks its own process table: it runs before, and without, Get-Procs.)
+    $out = New-Object Collections.Generic.List[int]; $cur = $P
+    for ($i = 0; $i -lt $Depth -and $cur; $i++) {
         $me = $script:Info[$cur]; if (-not $me) { break }
-        $pp = $me.parent; $par = $script:Info[$pp]
+        $pp = [int]$me.parent; $par = $script:Info[$pp]
         if (-not $par -or $pp -eq $cur -or $par.started -gt $me.started) { break }
-        $out += $par; $cur = $pp
+        $out.Add($pp); $cur = $pp
     }
-    return , $out
+    return $out.ToArray()
+}
+function Ancestors([int]$P, [int]$Depth = 10) {
+    # Live ancestors from Get-Procs' table, as its entries (name, cmd, parent, started), nearest first.
+    return , @(foreach ($a in @(Walk-Up $P $Depth)) { $script:Info[$a] })
 }
 function Origin($P) {
     # 'agent', 'human' or 'unknown'. Agent: an automation marker on the command line, or a known agent host up its parent
@@ -2047,7 +2054,7 @@ function Cop-Pass($Procs, $Leases) {
         if (-not $live) { continue }
         try { if ([Math]::Abs(($live.StartTime.ToUniversalTime() - $p.started).TotalSeconds) -gt 2) { continue } } catch { continue }
         try { Stop-Process -Id $p.pid -Force -ErrorAction Stop } catch { continue }
-        Log-Line "cop-kill gpu $($p.pid) $sess ($why): $($p.cmd)"; $out.killed += $p
+        Log-Line "cop-kill $CardLease $($p.pid) $sess ($why): $($p.cmd)"; $out.killed += $p
         Start-Sleep -Milliseconds 300; Tell-Agent $p $sess $why
     }
     # Strikes: a lease's strike kinds running without it go in lease.log, once per process, and are never stopped (a killed link
@@ -2751,6 +2758,7 @@ switch ($Verb) {
             elseif (Take-Mutex $probe) { $probe.ReleaseMutex(); $script:CopNote = 'off: no watch window or cop task is running' } else { $script:CopNote = 'on in another window or task' }
             $probe.Dispose()
             $bm = Board-Model
+            if ($Plain) { $bl = Board-Lines $bm; [Console]::Out.Write(((@(foreach ($r in $bl) { [string]$r.t })) -join "`n") + "`n"); exit 0 }
             $fr = foreach ($r in (Ansi-Rows $bm $Cols $Rows)) { Render-Row $r $Cols }
             [Console]::Out.Write((($fr -join "`n") + "$($script:R0)`n")); exit 0
         }
@@ -2916,24 +2924,13 @@ switch ($Verb) {
     'check' {
         if (-not $Exe) { Fail 'check needs -Exe <path> (and -ArgList for its arguments)' }
         $leaf = $Exe; try { $leaf = [IO.Path]::GetFileName($Exe) } catch {}
-        $full = "$Exe $ArgList".Trim(); $ck = $null; $ccpp = $false
-        foreach ($r in $Traits.rules) {
-            if (-not $r.name -or $leaf -notmatch $r.name) { continue }
-            if ($r.cmd -and $full -notmatch $r.cmd) { continue }
-            $ck = [string]$r.kind; $ccpp = [bool]$r.cpp; break
-        }
+        $full = "$Exe $ArgList".Trim(); $km = Kind-Of $leaf $full; $ck = $km.kind; $ccpp = $km.cpp
         if ($By) { Need-By }
         $who = if ($By) { $By } else { '' }
         $ls = Get-Leases; $needs = @()
         # Where this check runs: a lease tied to a pid covers only that pid's tree, so it is "yours" for a stopped kind only
         # when this process is in it (check called from the launcher that holds it).
-        [void](Get-Procs); $myTree = @($PID); $c0 = $PID
-        for ($i = 0; $i -lt 32; $i++) {
-            $me0 = $script:Info[$c0]; if (-not $me0) { break }
-            $pp0 = [int]$me0.parent; $par0 = $script:Info[$pp0]
-            if (-not $par0 -or $pp0 -eq $c0 -or $par0.started -gt $me0.started) { break }
-            $myTree += $pp0; $c0 = $pp0
-        }
+        [void](Get-Procs); $myTree = @(@($PID) + @(Walk-Up $PID))
         foreach ($n in $Names) {
             if (-not $ck) { break }
             $lt = $Traits.leases[$n]
@@ -2985,12 +2982,7 @@ switch ($Verb) {
         Need-By
         if (-not $Exe) { Fail 'free needs -Exe <path> (and -ArgList for its arguments)' }
         $leaf = $Exe; try { $leaf = [IO.Path]::GetFileName($Exe) } catch {}
-        $full = "$Exe $ArgList".Trim(); $fk = $null
-        foreach ($r in $Traits.rules) {
-            if (-not $r.name -or $leaf -notmatch $r.name) { continue }
-            if ($r.cmd -and $full -notmatch $r.cmd) { continue }
-            $fk = [string]$r.kind; break
-        }
+        $full = "$Exe $ArgList".Trim(); $fk = (Kind-Of $leaf $full).kind
         if (-not $fk -or $fk -notin $FreeKinds) {
             Fail "$leaf is $(if ($fk) { "a $fk" } else { 'no kind' }) to this profile ($($Traits.name)), not a lease-free kind: free runs only what the profile marks free (its marker on the command line). Anything else: check, take or submit." 2
         }

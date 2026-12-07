@@ -123,6 +123,9 @@ try {
     Check 'board frame renders' ($plain -match 'THOR TRAFFIC' -and $plain -match 'NEXT 90 MIN')
     Check 'board tags the uncovered run NO LEASE' ($plain -match 'NO LEASE')
     Check 'board shows the queued job as AUTO' ($plain -match 'AUTO: starts itself')
+    $pf = & $Shell -NoProfile -File $thor watch -Frame -Plain -Dir $DD -Fixture (Join-Path $root 'demo\fixture.json') | Out-String
+    $script:out = $pf
+    Check '-Frame -Plain prints plain text' ($pf -match 'THOR TRAFFIC' -and $pf -match 'NO LEASE' -and $pf -notmatch [char]27)
     # --- the profile table: every kind rule classifies as it always did, and quiet names each noisy kind its own way
     $kf = Join-Path $PSScriptRoot 'kinds-fixture.json'
     $ks = & $Shell -NoProfile -File $thor status -Json -Dir $DD -Fixture $kf | ConvertFrom-Json
@@ -143,6 +146,21 @@ try {
     $us = & $Shell -NoProfile -File $thor status -Json -Dir $DD -Fixture $kf -ProfilePath $up | ConvertFrom-Json
     $script:out = & $flat $us
     Check 'profiles: unreal.json is the built-in table' ((& $flat $us) -ceq (& $flat $ks) -and $us.profile -eq 'unreal' -and $ks.profile -eq 'unreal')
+    # The file must be the built-in table, value for value (an empty list and a missing key are the same): a regex that
+    # differs only in its JSON escaping once dropped the gate's path rule for Windows paths.
+    function Canon($o) {
+        $keep = { param($v) $null -ne $v -and -not ($v -is [array] -and $v.Count -eq 0) }
+        if ($null -eq $o -or $o -is [string] -or $o -is [bool]) { return $o }
+        if ($o -is [ValueType]) { return [double]$o }
+        if ($o -is [Collections.IDictionary]) { $h = [ordered]@{}; foreach ($k in @($o.Keys | Sort-Object)) { $v = Canon $o[$k]; if (& $keep $v) { $h[[string]$k] = $v } }; return $h }
+        if ($o -is [Collections.IEnumerable]) { return , @($o | ForEach-Object { Canon $_ }) }
+        $h = [ordered]@{}; foreach ($pr in @($o.PSObject.Properties | Sort-Object Name)) { $v = Canon $pr.Value; if (& $keep $v) { $h[$pr.Name] = $v } }; return $h
+    }
+    $tast = [Management.Automation.Language.Parser]::ParseFile($thor, [ref]$null, [ref]$null).Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Traits' }, $false)
+    $builtIn = Canon (Invoke-Expression $tast.Right.Extent.Text) | ConvertTo-Json -Depth 12 -Compress
+    $fromFile = Canon ([IO.File]::ReadAllText($up) | ConvertFrom-Json) | ConvertTo-Json -Depth 12 -Compress
+    $script:out = "built-in: $builtIn`nfile:     $fromFile"
+    Check 'profiles: unreal.json matches the built-in table value for value' ($builtIn -ceq $fromFile)
     function TP { $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor @args -Dir $PD -ProfilePath $mp 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
     $ms = & $Shell -NoProfile -File $thor status -Json -Dir $PD -ProfilePath $mp -Fixture (Join-Path $PSScriptRoot 'ml-fixture.json') | ConvertFrom-Json
     $script:out = & $flat $ms
@@ -221,6 +239,8 @@ try {
     try {
         $r = Rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
         Check 'mcp: initialize answers with tools and the asked protocol' ($r.id -eq 1 -and $r.result.protocolVersion -eq '2025-06-18' -and $null -ne $r.result.capabilities.tools)
+        $r = Rpc '{"jsonrpc":"2.0","id":9,"method":"initialize","params":{"protocolVersion":"1999-01-01","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
+        Check 'mcp: a protocol it does not speak gets its newest one back' ($r.id -eq 9 -and $r.result.protocolVersion -eq '2025-06-18')
         $mcp.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
         $r = Rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
         $tn = @($r.result.tools | ForEach-Object { $_.name })

@@ -319,6 +319,8 @@ canvas.layer { width: 100%; height: 100%; }
 
     var hl = $('hx_hl'); hl.textContent = '';
     var names = C.hud.leases || T.order || Object.keys(T.leases || {}).sort();
+    // The feed could not read the state folder: say so rather than show every lease as free.
+    if (T.err) { var er = H('div', 'lease held'); er.appendChild(H('span', 'n', 'THOR')); er.appendChild(H('span', 'who', 'state unreadable')); hl.appendChild(er); names = []; }
     names.forEach(function (n) {
       var L = (T.leases && T.leases[n]) || {}, held = !!L.by;
       var row = H('div', 'lease ' + (held ? 'held' : 'free'));
