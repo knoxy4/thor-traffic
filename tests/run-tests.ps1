@@ -239,6 +239,8 @@ try {
     try {
         $r = Rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
         Check 'mcp: initialize answers with tools and the asked protocol' ($r.id -eq 1 -and $r.result.protocolVersion -eq '2025-06-18' -and $null -ne $r.result.capabilities.tools)
+        $r = Rpc '{"jsonrpc":"2.0","id":9,"method":"initialize","params":{"protocolVersion":"1999-01-01","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}'
+        Check 'mcp: a protocol it does not speak gets its newest one back' ($r.id -eq 9 -and $r.result.protocolVersion -eq '2025-06-18')
         $mcp.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
         $r = Rpc '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
         $tn = @($r.result.tools | ForEach-Object { $_.name })
