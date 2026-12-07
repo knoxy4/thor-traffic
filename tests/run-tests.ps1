@@ -123,6 +123,9 @@ try {
     Check 'board frame renders' ($plain -match 'THOR TRAFFIC' -and $plain -match 'NEXT 90 MIN')
     Check 'board tags the uncovered run NO LEASE' ($plain -match 'NO LEASE')
     Check 'board shows the queued job as AUTO' ($plain -match 'AUTO: starts itself')
+    $pf = & $Shell -NoProfile -File $thor watch -Frame -Plain -Dir $DD -Fixture (Join-Path $root 'demo\fixture.json') | Out-String
+    $script:out = $pf
+    Check '-Frame -Plain prints plain text' ($pf -match 'THOR TRAFFIC' -and $pf -match 'NO LEASE' -and $pf -notmatch [char]27)
     # --- the profile table: every kind rule classifies as it always did, and quiet names each noisy kind its own way
     $kf = Join-Path $PSScriptRoot 'kinds-fixture.json'
     $ks = & $Shell -NoProfile -File $thor status -Json -Dir $DD -Fixture $kf | ConvertFrom-Json

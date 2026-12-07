@@ -1129,25 +1129,28 @@ function Gate-Look($J, [string]$Name) {
     # it through, logged once, so a broken check costs one pass and never strands the queue. Returns @{ why; err } where err
     # is the job's new gateErr ('' clears it on a good look; 'let through' stays, so the job is not held again), for the caller to save.
     try { $w = [string](Gate-Reason $J); return @{ why = $w; err = '' } }
-    catch {
-        $msg = Short ([string]$_.Exception.Message) 120
-        if ([string]$J.gateErr -eq 'let through') { return @{ why = ''; err = 'let through' } }
-        if ([string]$J.gateErr) {
-            Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed again, letting it through: $msg"
-            return @{ why = ''; err = 'let through' }
-        }
-        Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed, holding it one pass: $msg"
-        return @{ why = "the gate check failed ($msg); holding one pass"; err = $msg }
+    catch { return (Gate-Failed $J $Name $_) }
+}
+function Gate-Failed($J, [string]$Name, $E) {
+    # Gate-Look's answer to a check that threw (see there).
+    $msg = Short ([string]$E.Exception.Message) 120
+    if ([string]$J.gateErr -eq 'let through') { return @{ why = ''; err = 'let through' } }
+    if ([string]$J.gateErr) {
+        Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed again, letting it through: $msg"
+        return @{ why = ''; err = 'let through' }
     }
+    Log-Line "gate-error $Name $($J.runBy) job $($J.id) the gate check failed, holding it one pass: $msg"
+    return @{ why = "the gate check failed ($msg); holding one pass"; err = $msg }
 }
 function Gate-Recheck([string]$Id) {
     # The runner's second look, after its quiet wait and before its take: what started on the box meanwhile may clash.
     if (-not (Gate-On) -or -not $Id) { return '' }
     $j = Read-Job $Id
     if (-not $j) { return '' }
-    $script:GateProcs = $null; $script:GateRun = Gate-Running $Id
     try {
-        $r = Gate-Look $j ([string]$j.lease)
+        # A process list or job file that can't be read is the gate check failing too: held one pass, then let through.
+        $script:GateProcs = $null
+        $r = try { $script:GateRun = Gate-Running $Id; Gate-Look $j ([string]$j.lease) } catch { Gate-Failed $j ([string]$j.lease) $_ }
         if ([string]$j.gateErr -ne $r.err) { [void](Set-Job $Id @{ gateErr = $r.err }) }
         return $r.why
     } finally { $script:GateRun = $null }
@@ -1178,9 +1181,9 @@ function Dispatch-Pass {
     # call from any process: queued -> starting flips under the lease mutex, so a job starts once. Also settles jobs whose runner
     # died and queued jobs that fell out of the queue. The runner is `run -JobId` (waits for a quiet GPU, takes the lease tied to
     # itself, starts the command, releases, records the exit code).
-    try { [void](Roll-Log) } catch {}
+    try { [void](Roll-Log) } catch { Cop-Err 'roll' $_ }
     if (-not (Test-Path -LiteralPath $JobDir)) { return @() }
-    try { [void](Prune-Jobs) } catch {}
+    try { [void](Prune-Jobs) } catch { Cop-Err 'prune' $_ }
     $begun = @()
     $script:GateRun = $null; $script:GateProcs = $null
     # The gate needs the process list, which takes seconds on a busy box, so it is read before the lock (a pass's view is seconds old anyway).
@@ -1752,7 +1755,7 @@ function Cap-Pass($Leases) {
         if ($j.overCap) { return $out }
         $what = "$($writer.kind) pid $($writer.pid) in its tree, not stopped"
         if ($CopDryRun) { Say "would log over-cap for job $($j.id) ($what): $over" Yellow; return $out }
-        if (Set-Job $j.id @{ overCap = Now-Iso } @('running')) { Log-Line "over-cap gpu $($L.by) job $($j.id) ($what`: $over)" }
+        if (Set-Job $j.id @{ overCap = Now-Iso } @('running')) { Log-Line "over-cap $CardLease $($L.by) job $($j.id) ($what`: $over)" }
         $out += @{ job = $j.id; by = $L.by; stopped = $false; why = "$what`: $over" }
         return $out
     }
@@ -1768,7 +1771,7 @@ function Cap-Pass($Leases) {
         if (-not $jn -or [string]$jn.state -ne 'running' -or -not (Pid-Is ([int]$j.childPid) ([string]$j.childPidStart) $j.started)) { return $false }
         if (-not (Waiting-Count (Live-Queue $CardLease ([string]$L.by)))) { return $false }   # stopped only for someone still waiting
         $jn.state = 'overrun'; $jn.ended = Now-Iso; $jn.why = "stopped by the cop at its overrun cap: $over"; Write-Job $jn
-        Log-Line "job-overrun gpu $($L.by) job $($j.id) ($over)"
+        Log-Line "job-overrun $CardLease $($L.by) job $($j.id) ($over)"
         return $true
     }
     if (-not $marked) { return $out }
@@ -2051,7 +2054,7 @@ function Cop-Pass($Procs, $Leases) {
         if (-not $live) { continue }
         try { if ([Math]::Abs(($live.StartTime.ToUniversalTime() - $p.started).TotalSeconds) -gt 2) { continue } } catch { continue }
         try { Stop-Process -Id $p.pid -Force -ErrorAction Stop } catch { continue }
-        Log-Line "cop-kill gpu $($p.pid) $sess ($why): $($p.cmd)"; $out.killed += $p
+        Log-Line "cop-kill $CardLease $($p.pid) $sess ($why): $($p.cmd)"; $out.killed += $p
         Start-Sleep -Milliseconds 300; Tell-Agent $p $sess $why
     }
     # Strikes: a lease's strike kinds running without it go in lease.log, once per process, and are never stopped (a killed link
@@ -2755,6 +2758,7 @@ switch ($Verb) {
             elseif (Take-Mutex $probe) { $probe.ReleaseMutex(); $script:CopNote = 'off: no watch window or cop task is running' } else { $script:CopNote = 'on in another window or task' }
             $probe.Dispose()
             $bm = Board-Model
+            if ($Plain) { $bl = Board-Lines $bm; [Console]::Out.Write(((@(foreach ($r in $bl) { [string]$r.t })) -join "`n") + "`n"); exit 0 }
             $fr = foreach ($r in (Ansi-Rows $bm $Cols $Rows)) { Render-Row $r $Cols }
             [Console]::Out.Write((($fr -join "`n") + "$($script:R0)`n")); exit 0
         }
