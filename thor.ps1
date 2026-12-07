@@ -1,4 +1,4 @@
-# thor.ps1 - Thor Traffic Control: GPU / editor / build leases for a Windows box shared by AI agents and a human.
+﻿# thor.ps1 - Thor Traffic Control: GPU / editor / build leases for a Windows box shared by AI agents and a human.
 #
 # Several AI coding agents (Claude Code, Cowork, Codex, Cursor, scripts...) plus you, all driving one Unreal Engine
 # workstation: two -game runs at once tank every frame-time measurement, an agent closes the editor you were using, a C++
@@ -513,7 +513,19 @@ function Read-State([string]$Path) {
     }
     return $null
 }
-function Log-Line([string]$Line) { [IO.File]::AppendAllText($LogFile, "$(Now-Iso) $Line`r`n", $Utf8) }
+function Log-Line([string]$Line) {
+    # AppendAllText shares the file for reading only, so a second writer (a free run, a park, the cop) gets a sharing
+    # violation: try again for up to ~6 s before giving up.
+    $txt = "$(Now-Iso) $Line`r`n"
+    for ($i = 1; ; $i++) {
+        try { [IO.File]::AppendAllText($LogFile, $txt, $Utf8); return }
+        catch {
+            $ex = $_.Exception; while ($ex.InnerException -and $ex -isnot [IO.IOException]) { $ex = $ex.InnerException }
+            if ($i -ge 150 -or $ex -isnot [IO.IOException] -or $ex -is [IO.DirectoryNotFoundException]) { throw }
+            Start-Sleep -Milliseconds (20 + (Get-Random -Maximum 40))
+        }
+    }
+}
 
 $script:LockWaitSec = 45   # under a typical tool call's limit; Wait-Lease raises it, because a waiter has nowhere better to be
 function With-Lock([scriptblock]$Body) {
@@ -1067,8 +1079,11 @@ function Gate-Class([string]$GExe, [string]$GArgs, [string]$GLease) {
         # A wrapper (-Exe x.cmd, -File x.ps1, cmd /c x.bat, python x.py) hides what it runs: read the script it is, or names.
         $wrappers = @()
         if ($GExe -match '(?i)\.(ps1|bat|cmd|py)$') { $wrappers += $GExe }
-        $m = [regex]::Match($GArgs, '(?i)"?([A-Za-z]:\\[^"]+?\.(ps1|bat|cmd|py))"?(\s|$)')
-        if ($m.Success -and -not ($Traits.gate.noScan -and $GExe -match [string]$Traits.gate.noScan)) { $wrappers += $m.Groups[1].Value }
+        # Every absolute script path in the arguments; a match never runs across another drive letter, so an earlier path
+        # (an input file, a tool) doesn't swallow the script after it.
+        if (-not ($Traits.gate.noScan -and $GExe -match [string]$Traits.gate.noScan)) {
+            foreach ($m in [regex]::Matches($GArgs, '(?i)([A-Za-z]:\\(?:(?![A-Za-z]:\\)[^"])*?\.(ps1|bat|cmd|py))(?=["\s]|$)')) { $wrappers += $m.Groups[1].Value }
+        }
         foreach ($wp in $wrappers) {
             if (-not (Test-Path -LiteralPath $wp -PathType Leaf)) { continue }
             try {
@@ -1162,10 +1177,12 @@ function Dispatch-Pass {
     foreach ($nm in $Names) {
         $go = With-Lock {
             $cur = Read-Lease $nm
-            if ((Lease-State $cur) -eq 'live') { return $null }
-            $q = Live-Queue $nm ''
-            # A job the gate held gets another look every pass; then the first ready waiter goes, unless the gate holds it too.
+            $live = (Lease-State $cur) -eq 'live'
+            $q = Live-Queue $nm $(if ($live) { [string]$cur.by } else { '' })
+            # A job the gate held gets another look every pass, the lease held or not: a stale mark would let a waiter behind
+            # it take the lease the moment it frees. Then the first ready waiter goes, unless the gate holds it too.
             if (Gate-On) { foreach ($e in @($q | Where-Object { $_.parked -eq 'gate' })) { [void](Gate-Hold $nm $e) } }
+            if ($live) { return $null }
             while ($true) {
                 $first = Queue-First $q
                 if (-not $first -or -not $first.job) { return $null }
@@ -1434,7 +1451,8 @@ function Timed-Work($Leases) {
         return ''
     }
     $now = [DateTime]::UtcNow
-    $w = @(Status-Queue $CardLease $g | Where-Object { -not $_.notBefore -or (To-Utc $_.notBefore) -le $now }) | Select-Object -First 1
+    # A job the project gate holds stands aside: it isn't next, so it isn't timed work yet.
+    $w = @(Status-Queue $CardLease $g | Where-Object { [string]$_.parked -ne 'gate' -and (-not $_.notBefore -or (To-Utc $_.notBefore) -le $now) }) | Select-Object -First 1
     if ($w -and $w.needQuiet) { return "timed work is next for the $CardLease lease and waits for a quiet GPU: $($w.by)$(if ($w.note) { " '$($w.note)'" })" }
     return ''
 }
@@ -2957,11 +2975,12 @@ switch ($Verb) {
         if ($WorkDir) { $psi.WorkingDirectory = $WorkDir }
         try { $p = [Diagnostics.Process]::Start($psi) } catch { Fail "could not start: $($_.Exception.Message)" }
         $null = $p.Handle
-        Log-Line "free $fk $By pid $($p.Id)$(if ($For) { " for: $For" }): $(Short-Cmd $leaf $full)"
+        # Started: from here a log failure must not end the launcher, or the run is orphaned and its exit code lost.
+        try { Log-Line "free $fk $By pid $($p.Id)$(if ($For) { " for: $For" }): $(Short-Cmd $leaf $full)" } catch { Say "lease.log: $($_.Exception.Message)" Yellow }
         Say "$fk is lease-free: started pid $($p.Id): $Exe $ArgList" Green
         $p.WaitForExit()
         $code = $p.ExitCode
-        Log-Line "free-done $fk $By pid $($p.Id) exit $code"
+        try { Log-Line "free-done $fk $By pid $($p.Id) exit $code" } catch { Say "lease.log: $($_.Exception.Message)" Yellow }
         exit $code
     }
     'stats' {
