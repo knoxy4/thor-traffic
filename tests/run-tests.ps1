@@ -143,6 +143,21 @@ try {
     $us = & $Shell -NoProfile -File $thor status -Json -Dir $DD -Fixture $kf -ProfilePath $up | ConvertFrom-Json
     $script:out = & $flat $us
     Check 'profiles: unreal.json is the built-in table' ((& $flat $us) -ceq (& $flat $ks) -and $us.profile -eq 'unreal' -and $ks.profile -eq 'unreal')
+    # The file must be the built-in table, value for value (an empty list and a missing key are the same): a regex that
+    # differs only in its JSON escaping once dropped the gate's path rule for Windows paths.
+    function Canon($o) {
+        $keep = { param($v) $null -ne $v -and -not ($v -is [array] -and $v.Count -eq 0) }
+        if ($null -eq $o -or $o -is [string] -or $o -is [bool]) { return $o }
+        if ($o -is [ValueType]) { return [double]$o }
+        if ($o -is [Collections.IDictionary]) { $h = [ordered]@{}; foreach ($k in @($o.Keys | Sort-Object)) { $v = Canon $o[$k]; if (& $keep $v) { $h[[string]$k] = $v } }; return $h }
+        if ($o -is [Collections.IEnumerable]) { return , @($o | ForEach-Object { Canon $_ }) }
+        $h = [ordered]@{}; foreach ($pr in @($o.PSObject.Properties | Sort-Object Name)) { $v = Canon $pr.Value; if (& $keep $v) { $h[$pr.Name] = $v } }; return $h
+    }
+    $tast = [Management.Automation.Language.Parser]::ParseFile($thor, [ref]$null, [ref]$null).Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Traits' }, $false)
+    $builtIn = Canon (Invoke-Expression $tast.Right.Extent.Text) | ConvertTo-Json -Depth 12 -Compress
+    $fromFile = Canon ([IO.File]::ReadAllText($up) | ConvertFrom-Json) | ConvertTo-Json -Depth 12 -Compress
+    $script:out = "built-in: $builtIn`nfile:     $fromFile"
+    Check 'profiles: unreal.json matches the built-in table value for value' ($builtIn -ceq $fromFile)
     function TP { $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor @args -Dir $PD -ProfilePath $mp 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
     $ms = & $Shell -NoProfile -File $thor status -Json -Dir $PD -ProfilePath $mp -Fixture (Join-Path $PSScriptRoot 'ml-fixture.json') | ConvertFrom-Json
     $script:out = & $flat $ms
