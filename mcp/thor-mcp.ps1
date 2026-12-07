@@ -81,7 +81,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     switch ([string]$m.method) {
         'initialize' {
             $pv = if ($m.params -and $m.params.protocolVersion) { [string]$m.params.protocolVersion } else { '2025-06-18' }
-            Reply $id ([ordered]@{ protocolVersion = $pv; capabilities = [ordered]@{ tools = @{} }; serverInfo = [ordered]@{ name = 'thor-traffic'; version = '1.0' } })
+            Reply $id ([ordered]@{ protocolVersion = $pv; capabilities = [ordered]@{ tools = @{} }; serverInfo = [ordered]@{ name = 'thor-traffic'; version = '1.2.0' } })
         }
         'ping' { Reply $id @{} }
         'tools/list' {
