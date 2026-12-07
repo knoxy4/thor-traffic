@@ -493,15 +493,19 @@ function IsoFine([DateTime]$T) { $T.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm
 function Mins([DateTime]$T) { [int][Math]::Max(0, [Math]::Ceiling(($T - [DateTime]::UtcNow).TotalMinutes)) }
 function Write-State([string]$Path, [string]$Text) {
     # A whole state file at once: written beside it and renamed over it (one atomic rename on NTFS), so a reader outside the
-    # lock never sees half a file or none. Windows PowerShell 5.1 has no overwriting move, and there, or if a reader holds the
-    # file open, a plain write (what it always was) does it; the readers retry once for that.
+    # lock never sees half a file or none. Windows PowerShell 5.1 has no overwriting move: there a plain write (what it always
+    # was) does it, and so it does when a reader holds the file open; the readers retry once for that. Any other failure (a full
+    # disk) leaves the old file as it was and throws: a plain write would truncate it first and could leave it empty.
+    if (-not $script:MoveOver) { [IO.File]::WriteAllText($Path, $Text, $Utf8); return }
     $tmp = "$Path.$PID.tmp"
-    try {
-        if (-not $script:MoveOver) { throw 'no overwriting move' }
-        [IO.File]::WriteAllText($tmp, $Text, $Utf8)
-        [IO.File]::Move($tmp, $Path, $true)
-    } catch {
+    try { [IO.File]::WriteAllText($tmp, $Text, $Utf8) }
+    catch { try { [IO.File]::Delete($tmp) } catch {}; throw }
+    try { [IO.File]::Move($tmp, $Path, $true) }
+    catch {
         try { [IO.File]::Delete($tmp) } catch {}
+        $ex = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        $shared = $ex -is [UnauthorizedAccessException] -or ($ex -is [IO.IOException] -and ($ex.HResult -band 0xFFFF) -in @(32, 33))
+        if (-not $shared) { throw }
         [IO.File]::WriteAllText($Path, $Text, $Utf8)
     }
 }

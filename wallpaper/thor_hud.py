@@ -30,13 +30,25 @@ STATE = {"sys": {}, "gpu": {}, "thor": {}, "svc": [], "disk": []}
 LOCK = threading.Lock()
 
 
+def config_dir():
+    """The machine config's state folder, as thor.ps1 reads it: $THOR_CONFIG (or none), else ~/.thor/config.json."""
+    cp = os.environ.get("THOR_CONFIG") or os.path.join(os.path.expanduser("~"), ".thor", "config.json")
+    if cp == "none" or not os.path.isfile(cp):
+        return None
+    d = (read_json(cp) or {}).get("dir")
+    if not isinstance(d, str) or not d:
+        return None
+    return d if os.path.isabs(d) else os.path.join(os.path.dirname(os.path.abspath(cp)), d)
+
+
 def default_dir():
-    return os.environ.get("THOR_DIR") or os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "ThorTraffic")
+    return (os.environ.get("THOR_DIR") or config_dir()
+            or os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "ThorTraffic"))
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="Thor HUD feed for the Thor Night wallpaper")
-    p.add_argument("--dir", default=default_dir(), help="Thor state folder (default: $THOR_DIR, else %%ProgramData%%\\ThorTraffic)")
+    p.add_argument("--dir", default=default_dir(), help="Thor state folder (default: $THOR_DIR, else the machine config's dir, else %%ProgramData%%\\ThorTraffic)")
     p.add_argument("--port", type=int, default=47823)
     p.add_argument("--leases", default="gpu,editor,build", help="lease names, in panel order (match your profile)")
     p.add_argument("--services", default="", help="NAME=port pairs probed on 127.0.0.1, e.g. OLLAMA=11434,COMFY=8188")
@@ -80,13 +92,19 @@ def read_json(p):
         return None
 
 
-def loop(fn, every):
+def loop(fn, every, keys=()):
+    # Keeps the feed alive. A reader that fails says so in its err_ key and drops its keys' data, so the panel never shows
+    # stale readings as current; its next good pass clears the error.
     def run():
         while True:
             try:
                 fn()
-            except Exception as e:  # keep the feed alive; surface the error in the payload
+                with LOCK:
+                    STATE.pop("err_" + fn.__name__, None)
+            except Exception as e:
                 put("err_" + fn.__name__, str(e))
+                for k in keys:
+                    put(k, {"err": str(e)})
             time.sleep(every)
     threading.Thread(target=run, daemon=True).start()
 
@@ -352,9 +370,9 @@ def main():
             name, _, port = pair.partition("=")
             services.append((name.upper(), int(port)))
         disks = [x.strip().rstrip(":\\").upper() for x in a.disks.split(",") if x.strip()]
-        loop(sys_stats, 2)
-        loop(make_thor_stats(a.dir, lease_names), 3)
-        loop(make_svc_stats(services, disks), 10)
+        loop(sys_stats, 2, ("sys",))
+        loop(make_thor_stats(a.dir, lease_names), 3, ("thor",))
+        loop(make_svc_stats(services, disks), 10, ("svc", "disk"))
         threading.Thread(target=gpu_stream, daemon=True).start()
     srv.serve_forever()
 
