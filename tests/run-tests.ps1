@@ -156,7 +156,7 @@ try {
         if ($o -is [Collections.IEnumerable]) { return , @($o | ForEach-Object { Canon $_ }) }
         $h = [ordered]@{}; foreach ($pr in @($o.PSObject.Properties | Sort-Object Name)) { $v = Canon $pr.Value; if (& $keep $v) { $h[$pr.Name] = $v } }; return $h
     }
-    $tast = [Management.Automation.Language.Parser]::ParseFile($thor, [ref]$null, [ref]$null).Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Traits' }, $false)
+    $tast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'lib\profile.ps1'), [ref]$null, [ref]$null).Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$Traits' }, $false)
     $builtIn = Canon (Invoke-Expression $tast.Right.Extent.Text) | ConvertTo-Json -Depth 12 -Compress
     $fromFile = Canon ([IO.File]::ReadAllText($up) | ConvertFrom-Json) | ConvertTo-Json -Depth 12 -Compress
     $script:out = "built-in: $builtIn`nfile:     $fromFile"
@@ -279,7 +279,7 @@ try {
     Check 'roll: an old month moves to lease.<yyyyMM>.log' ((Test-Path $rolled) -and (Get-Content $rolled -Raw) -match 'take gpu oldtimer')
     Check 'roll: lease.log starts fresh with the roll line and keeps logging' ((Get-Content $lf -Raw) -match 'roll log - older lines are in lease\.\d{6}\.log' -and (Get-Content $lf -Raw) -notmatch 'oldtimer' -and (Get-Content $lf -Raw) -match 'job-done build')
     # --- waiting for a quiet GPU holds nothing, and the overrun cap and alarm (their own scripts: they stub the GPU in a copy of thor.ps1)
-    foreach ($suite in @('quiet-wait', 'cap', 'fix', 'gate', 'free', 'cop')) {
+    foreach ($suite in @('quiet-wait', 'cap', 'fix', 'gate', 'free', 'cop', 'module')) {
         $qp = 0; $qf = 0
         & $Shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "$suite-tests.ps1") -Shell $Shell | ForEach-Object { Write-Host $_; if ($_ -like 'PASS *') { $qp++ } elseif ($_ -like 'FAIL *') { $qf++ } }
         $qx = $LASTEXITCODE

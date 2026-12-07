@@ -149,6 +149,7 @@ try {
     if ($src.IndexOf($mark) -lt 0) { throw 'no verbs marker in the tool' }
     $thrower = Join-Path $base 'thor_gate_throws.ps1'
     [IO.File]::WriteAllText($thrower, $src.Replace($mark, "function Gate-Reason(`$J) { throw 'gate probe broke' }`r`n" + $mark), $U8)
+    Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $thor) 'lib') -Destination $base -Recurse -Force   # the copy dot-sources its modules from lib\ beside it
     $realThor = $thor; $thor = $thrower
     try {
         [void](T submit build -By ci -Exe cmd.exe -ArgList '/c exit 0 & rem Build.bat OutpostEditor Win64 C:\Proj\Outpost\Outpost.uproject' -Fixture $editorBox @quiet)

@@ -56,6 +56,9 @@ cd thor-traffic
 .\install-cop.ps1 -StartNow                                        # the cop + dispatcher, always on (logon task)
 ```
 
+`thor.ps1` is the entry point; the code it runs lives in `lib\` beside it, so a copy of the tool is the file and that folder
+together. Run it from the clone, or copy both.
+
 Then tell your agents the rules — paste [`examples/AGENT_RULES.md`](examples/AGENT_RULES.md) into their `CLAUDE.md` /
 `AGENTS.md` / system prompt. That block is the whole integration; there is no SDK.
 
@@ -360,7 +363,8 @@ covered by the repo's MIT license.
 pwsh .\tests\run-tests.ps1     # about 480 end-to-end checks in a throwaway state folder, about 25 min; no GPU needed
 ```
 
-The suite includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
+`tests\module-tests.ps1` checks the split into `lib\`: a lone `thor.ps1` refuses to run, and the per-pass caches give the
+answers a fresh read would. The suite includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
 process list in a copy of `thor.ps1`, on its own mutexes, so it can move the card from noisy to quiet under a waiter that's
 already running, hold the lock on purpose and never stall a live queue. It also includes `tests\cap-tests.ps1`, which uses real
 runners and real process trees in the same kind of copy, with the cap's pad cut to 0.1 min so a cap falls in seconds.

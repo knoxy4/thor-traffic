@@ -41,6 +41,7 @@ $mark = '# ---- verbs ---'
 if ($thorSrc.IndexOf($mark) -lt 0) { throw 'no verbs marker in the tool' }
 $thor = Join-Path $Work 'thor_stub.ps1'
 [IO.File]::WriteAllText($thor, $thorSrc.Replace($mark, $stub + $mark), $U8)
+Copy-Item -LiteralPath (Join-Path $root 'lib') -Destination $Work -Recurse -Force   # the copy dot-sources its modules from lib\ beside it
 function T { $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor @args -Dir $D 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
 function Cop { [void](T cop -Once -ScratchDir $scr @args) }
 function Sleeper { Start-Process $Shell -ArgumentList @('-NoProfile', '-Command', 'Start-Sleep -Seconds 600') -WindowStyle Hidden -PassThru }

@@ -13,7 +13,8 @@
         'PSReviewUnusedParameter'                     # misses parameters read through $PSBoundParameters and by nested functions
         'PSAvoidOverwritingBuiltInCmdlets'            # the suites' own Wait-Job helper, local to each test script
         'PSAvoidReservedWordsAsFunctionNames'         # the suites' own Until helper
-        'PSAvoidUsingInvokeExpression'                # run-tests evaluates the built-in profile table from thor.ps1's own source to compare it with the file
+        'PSAvoidUsingInvokeExpression'                # run-tests evaluates the built-in profile table from lib\profile.ps1 to compare it with the file
+        'PSUseDeclaredVarsMoreThanAssignments'        # thor.ps1 and lib\ share one script scope; the rule reads one file at a time and calls every shared variable unused
     )
     Rules        = @{
         PSAvoidUsingCmdletAliases = @{ allowlist = @('Job') }   # the suites' own Job helper, not Get-Job
