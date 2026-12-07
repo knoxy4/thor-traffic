@@ -25,8 +25,9 @@ if ($env:THOR_TEST_PASS) { [void](Dispatch-Pass); exit 0 }
 $src = [IO.File]::ReadAllText((Resolve-Path $Tool).Path)
 $mark = '# ---- verbs ---'
 if ($src.IndexOf($mark) -lt 0) { throw 'no verbs marker in the tool' }
-$mx = 'Global\T' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '_'; $lockName = $mx + 'lease'
-[IO.File]::WriteAllText($tl, $src.Replace($mark, $stub + $mark).Replace('Global\ThorTraffic_', $mx), (New-Object Text.UTF8Encoding $true))
+# THOR_MUTEX gives the copy (and every runner it starts) its own locks, so a live cop or queue on the box can't reach the suite.
+$env:THOR_MUTEX = 'T' + [Guid]::NewGuid().ToString('N').Substring(0, 8); $lockName = "Global\$($env:THOR_MUTEX)_lease"
+[IO.File]::WriteAllText($tl, $src.Replace($mark, $stub + $mark), (New-Object Text.UTF8Encoding $true))
 
 $script:pass = 0; $script:fail = 0; $script:last = ''; $script:bgs = @()
 function Check($Name, $Cond) {
@@ -420,6 +421,17 @@ try {
     Check 'and finishes' (Until { (Job $rj.id).state -eq 'done' } 25)
     TL unqueue gpu -By rw10 | Out-Null
 
+    # A job whose command sits quiet on CPU past -IdleCpuMin (a download, a remote wait) still keeps its lease.
+    $rq = Submit build -By rq -Exe cmd.exe -ArgList '/c ping -n 31 127.0.0.1 >nul' -For 'quiet job' -EstMin 0.01
+    Check 'job runs (quiet job case)' (Until { $jq = Job $rq.id; $jq.state -eq 'running' -and $jq.childPid } 15)
+    $qc = [int](Job $rq.id).childPid
+    Procs ('[{"pid":' + $qc + ',"cpuSec":10}]'); Seen ('[{"pid":' + $qc + ',"cpu":10,"agoMin":30}]')
+    Waiter build rw16; Start-Sleep 2; Cop @fast; Start-Sleep 2; Cop @fast
+    Check 'a running job quiet on CPU is never reaped' ((Job $rq.id).state -eq 'running' -and (L build).by -eq $rq.runBy -and (LogText) -notmatch 'reap build rq')
+    Procs ''; Seen ''
+    Check 'and finishes' (Until { (Job $rq.id).state -eq 'done' } 40)
+    TL unqueue build -By rw16 | Out-Null
+
     Stale gpu ri; Waiter gpu rw11; Cop @fast
     TL renew gpu -By ri -EstMin 5 | Out-Null
     TL status | Out-Null
@@ -492,6 +504,7 @@ try {
     foreach ($b in $script:bgs) { Stop-Process -Id $b.Id -Force -ErrorAction SilentlyContinue }
     $stubName = [regex]::Escape($tl)
     foreach ($c in @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe' or Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $stubName })) { Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue }
+    Remove-Item Env:\THOR_MUTEX -ErrorAction SilentlyContinue
     if (-not $Keep) { Start-Sleep -Seconds 1; Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Write-Host ""

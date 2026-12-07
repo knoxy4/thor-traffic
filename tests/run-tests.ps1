@@ -250,6 +250,14 @@ try {
     Check 'prune: an old finished job and its logs go' (-not (Test-Path (Join-Path $jd 'old-done.json')) -and -not (Test-Path (Join-Path $jd 'old-done.out.log')))
     Check 'prune: an old unfinished job and a fresh one stay' ((Test-Path (Join-Path $jd 'old-run.json')) -and (Test-Path (Join-Path $jd 'new-done.json')))
     Check 'prune: it is logged' ((Get-Content (Join-Path $D 'lease.log') -Raw) -match 'prune jobs - 1 finished jobs older than 30 days')
+    # --- lease.log rolls to lease.<yyyyMM>.log once its first line is from an earlier month
+    $lf = Join-Path $D 'lease.log'; $was = [IO.File]::ReadAllText($lf); $om = (Get-Date).AddMonths(-2)
+    [IO.File]::WriteAllText($lf, $om.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') + " take gpu oldtimer`r`n" + $was)
+    [void](T submit build -By ci -Exe cmd.exe -ArgList '/c exit 0' -For 'roll pass' -EstMin 1 -NoQuiet); [void](Wait-Job (LastId) @('done', 'failed'))
+    $rolled = Join-Path $D "lease.$($om.ToString('yyyyMM')).log"
+    $script:out = (Get-ChildItem $D -Name -Filter 'lease*.log') -join ' '
+    Check 'roll: an old month moves to lease.<yyyyMM>.log' ((Test-Path $rolled) -and (Get-Content $rolled -Raw) -match 'take gpu oldtimer')
+    Check 'roll: lease.log starts fresh with the roll line and keeps logging' ((Get-Content $lf -Raw) -match 'roll log - older lines are in lease\.\d{6}\.log' -and (Get-Content $lf -Raw) -notmatch 'oldtimer' -and (Get-Content $lf -Raw) -match 'job-done build')
     # --- waiting for a quiet GPU holds nothing, and the overrun cap and alarm (their own scripts: they stub the GPU in a copy of thor.ps1)
     foreach ($suite in @('quiet-wait', 'cap', 'fix', 'gate', 'free')) {
         $qp = 0; $qf = 0

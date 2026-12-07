@@ -10,6 +10,7 @@ kernel32 and the GPU through nvidia-smi). One instance per port: a second copy e
 """
 import argparse
 import ctypes
+import errno
 import json
 import os
 import secrets
@@ -228,16 +229,6 @@ def make_thor_stats(state_dir, lease_names):
             leases[name] = {"by": L.get("by"), "note": L.get("note"), "taken": L.get("taken"),
                             "eta": L.get("eta"), "until": L.get("until"),
                             "queue": [{"by": e.get("by"), "note": e.get("note")} for e in entries]}
-        # sessions\ is optional (written by a session tracker, not by thor.ps1); null hides the panel's SESSIONS strip.
-        sessions = None
-        sd = os.path.join(state_dir, "sessions")
-        if os.path.isdir(sd):
-            sessions = []
-            for e in os.scandir(sd):
-                if e.name.endswith(".json") and now - e.stat().st_mtime < 3 * 3600:
-                    S = read_json(e.path) or {}
-                    sessions.append({"by": S.get("by"), "card": S.get("card"), "seen": S.get("seen")})
-            sessions.sort(key=lambda s: s.get("seen") or "", reverse=True)
         jobs = []
         jd = os.path.join(state_dir, "jobs")
         if os.path.isdir(jd):
@@ -248,7 +239,7 @@ def make_thor_stats(state_dir, lease_names):
                     if J.get("state") in ("running", "starting", "queued"):
                         jobs.append({"id": J.get("id"), "lease": J.get("lease"), "note": J.get("note"),
                                      "state": J.get("state"), "started": J.get("started")})
-        put("thor", {"order": lease_names, "leases": leases, "sessions": sessions, "jobs": jobs})
+        put("thor", {"order": lease_names, "leases": leases, "jobs": jobs})
     return thor_stats
 
 
@@ -292,10 +283,6 @@ def demo_state():
                 "editor": {"by": "claude-level", "note": "courtyard blockout", "eta": iso(14), "until": iso(94), "queue": []},
                 "build": {"by": None, "note": None, "eta": None, "until": None, "queue": []},
             },
-            "sessions": [{"by": "claude-level", "card": "level", "seen": iso(-1)},
-                         {"by": "codex-perf", "card": "perf", "seen": iso(-2)},
-                         {"by": "cursor-art", "card": "art", "seen": iso(-9)},
-                         {"by": "claude-audit", "card": "qa", "seen": iso(-74)}],
             "jobs": [{"id": "cursor-art.j1-demo", "lease": "gpu", "note": "bake Lumen cards, tier map", "state": "queued", "started": None}],
         },
         "svc": [{"name": "OLLAMA", "up": True}, {"name": "COMFYUI", "up": False}],
@@ -335,13 +322,25 @@ def make_handler(tok):
     return Handler
 
 
+class HudServer(ThreadingHTTPServer):
+    # No SO_REUSEADDR: on Windows it lets a second copy bind the same port. SO_EXCLUSIVEADDRUSE makes the port ours alone.
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main():
     a = parse_args()
     tok = token(a.token_file)
     try:
-        srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(tok))
-    except OSError:
-        sys.exit(0)  # already running
+        srv = HudServer(("127.0.0.1", a.port), make_handler(tok))
+    except OSError as e:
+        if e.errno in (errno.EADDRINUSE, 10048):  # 10048: WSAEADDRINUSE
+            sys.exit(0)  # already running (or another program has the port)
+        sys.exit(f"thor_hud.py: can't listen on 127.0.0.1:{a.port}: {e}")
     if a.demo:
         threading.Thread(target=demo_loop, daemon=True).start()
     else:

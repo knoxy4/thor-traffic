@@ -290,7 +290,6 @@ canvas.layer { width: 100%; height: 100%; }
   if (C.hud.pos) for (var pk in C.hud.pos) root.style[pk] = C.hud.pos[pk];
   root.innerHTML = '<h4>SYSTEM</h4><div class="meters" id="hx_hm"></div><div class="sub" id="hx_hg"></div>' +
     '<h4>THOR LEASES</h4><div id="hx_hl"></div><div id="hx_hjw"><h4>JOBS</h4><div class="chips" id="hx_hj"></div></div>' +
-    '<div id="hx_hsw"><h4>SESSIONS</h4><div class="chips" id="hx_hs"></div></div>' +
     '<div id="hx_hvw"><h4>SERVICES</h4><div class="chips" id="hx_hv"></div></div><div class="foot" id="hx_hf"></div>';
   var meters = {};
   ['CPU', 'RAM', 'GPU', 'VRAM'].forEach(function (k) {
@@ -340,15 +339,6 @@ canvas.layer { width: 100%; height: 100%; }
       var c = H('span', 'chip', (j.lease || '').toUpperCase() + ' · ' + (j.note || j.id));
       c.appendChild(H('em', null, j.state === 'running' ? ago(j.started) : j.state)); hj.appendChild(c);
     });
-
-    // Sessions are optional: the feed sends null when the state folder has no sessions\ directory.
-    var hs = $('hx_hs'); hs.textContent = '';
-    $('hx_hsw').style.display = T.sessions ? 'block' : 'none';
-    (T.sessions || []).slice(0, 8).forEach(function (x) {
-      var age = -mins(x.seen), c = H('span', 'chip' + (age > 60 ? ' dim' : ''), x.by + (x.card ? ' · ' + x.card : ''));
-      c.appendChild(H('em', null, ago(x.seen))); hs.appendChild(c);
-    });
-    if (T.sessions && !T.sessions.length) hs.appendChild(H('span', 'chip dim', 'none signed on'));
 
     var hv = $('hx_hv'); hv.textContent = '';
     $('hx_hvw').style.display = (d.svc || []).length ? 'block' : 'none';

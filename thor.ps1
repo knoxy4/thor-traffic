@@ -31,9 +31,10 @@
 #
 # Machine config. %USERPROFILE%\.thor\config.json ($env:THOR_CONFIG names another file; the word none skips it) holds a box's
 # settings, so a caller needs no wrapper to set them: { "dir", "profile", "mutex", "gameExe", "agentMarkers", "jobDays",
-# "scratch", "trafficScript" }, each standing in for its THOR_* variable (THOR_DIR, THOR_PROFILE, THOR_MUTEX, THOR_GAME_EXE,
-# THOR_AGENT_MARKERS, THOR_JOB_DAYS, THOR_SCRATCH, THOR_TRAFFIC_SCRIPT). A variable that is set wins over the file, a switch
-# wins over both. Relative paths are read from the config's folder. Any other key, or a file that isn't JSON, stops the tool.
+# "scratch" }, each standing in for its THOR_* variable (THOR_DIR, THOR_PROFILE, THOR_MUTEX, THOR_GAME_EXE,
+# THOR_AGENT_MARKERS, THOR_JOB_DAYS, THOR_SCRATCH). A variable that is set wins over the file, a switch wins over both.
+# Relative paths are read from the config's folder. Any other key, or a file that isn't JSON, stops the tool (a leftover
+# "trafficScript" key from older versions is ignored).
 #
 # Leases. A lease is a file with an expiry (-Minutes; defaults editor 120, build 60, gpu 30; cap 720) that the holder renews
 # or releases, because an agent's tool call is short-lived and can't hold a mutex. A lease tied to a process (-HolderPid,
@@ -227,9 +228,6 @@ param(
     [switch]$CopWait,
     [switch]$NoToast,
     [switch]$Toast,
-    [int]$TrafficEvery = 30,
-    [string]$TrafficScript = '',
-    [switch]$NoTraffic,
     [string]$WorkDir = '',
     [string]$JobId = '',
     [switch]$Cancel,
@@ -252,12 +250,13 @@ $script:BoundKeys = @($PSBoundParameters.Keys)
 $CfgPath = if ($env:THOR_CONFIG) { [string]$env:THOR_CONFIG } elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.thor\config.json' } else { '' }
 if ($CfgPath -and $CfgPath -ne 'none' -and (Test-Path -LiteralPath $CfgPath -PathType Leaf)) {
     $cfgMap = [ordered]@{ dir = 'THOR_DIR'; profile = 'THOR_PROFILE'; mutex = 'THOR_MUTEX'; gameExe = 'THOR_GAME_EXE'; agentMarkers = 'THOR_AGENT_MARKERS'
-        jobDays = 'THOR_JOB_DAYS'; scratch = 'THOR_SCRATCH'; trafficScript = 'THOR_TRAFFIC_SCRIPT' }
-    $cfgPaths = @('dir', 'profile', 'scratch', 'trafficScript')
+        jobDays = 'THOR_JOB_DAYS'; scratch = 'THOR_SCRATCH' }
+    $cfgPaths = @('dir', 'profile', 'scratch')
     try { $cfg = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $CfgPath).Path) | ConvertFrom-Json }
     catch { Write-Host "thor: config $CfgPath`: not valid JSON: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
     $cfgDir = Split-Path -Parent (Resolve-Path -LiteralPath $CfgPath).Path
     foreach ($pr in @($cfg.PSObject.Properties)) {
+        if ($pr.Name -eq 'trafficScript') { continue }   # retired: the board no longer reads an outside session tracker
         if (-not $cfgMap.Contains($pr.Name)) { Write-Host "thor: config $CfgPath`: unknown key '$($pr.Name)' (known: $($cfgMap.Keys -join ', '))" -ForegroundColor Red; exit 1 }
         $ev = $cfgMap[$pr.Name]; $v = [string]$pr.Value
         if ([Environment]::GetEnvironmentVariable($ev) -or $v -eq '') { continue }
@@ -268,7 +267,6 @@ if ($CfgPath -and $CfgPath -ne 'none' -and (Test-Path -LiteralPath $CfgPath -Pat
     if ($script:BoundKeys -notcontains 'GameExe' -and $env:THOR_GAME_EXE) { $GameExe = $env:THOR_GAME_EXE }
     if ($script:BoundKeys -notcontains 'ScratchDir' -and $env:THOR_SCRATCH) { $ScratchDir = $env:THOR_SCRATCH }
 }
-if (-not $TrafficScript -and $env:THOR_TRAFFIC_SCRIPT) { $TrafficScript = [string]$env:THOR_TRAFFIC_SCRIPT }
 # The MCP server reads its children's output as UTF-8; a hidden console would otherwise hand it the OEM code page.
 if ($env:THOR_UTF8) { try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {} }
 # One absolute state folder: a relative one means another folder to a runner started in a job's -WorkDir, and to [IO.File],
@@ -863,7 +861,11 @@ function Do-Release([string]$Name, [switch]$Quiet) {
 }
 
 # ---- the dispatcher ------------------------------------------------------------------------------------------------------
-function Job-Path([string]$Id) { Join-Path $JobDir "$Id.json" }
+function Job-Path([string]$Id) {
+    # An id is one word (runBy-MMdd-HHmmss[-n]): a path in -JobId (or the MCP's thor_job) never leaves the jobs folder.
+    if ($Id -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$') { Fail "-JobId '$Id': not a job id (one word of letters, digits, . _ -)" }
+    Join-Path $JobDir "$Id.json"
+}
 function Read-Job([string]$Id) {
     return Read-State (Job-Path $Id)
 }
@@ -903,6 +905,24 @@ function Prune-Jobs {
     }
     if ($n) { Log-Line "prune jobs - $n finished jobs older than $JobKeepDays days" }
     return $n
+}
+function Roll-Log {
+    # lease.log moves to lease.<yyyyMM>.log once its first line is from an earlier local month, so the file every board frame
+    # tails holds one month at most. Local month: the roll lands after local midnight and today's strike count keeps its lines.
+    if (-not (Test-Path -LiteralPath $LogFile)) { return $false }
+    $b = New-Object byte[] 32; $fs = [IO.File]::Open($LogFile, 'Open', 'Read', 'ReadWrite'); try { $n = $fs.Read($b, 0, 32) } finally { $fs.Dispose() }
+    if (($Utf8.GetString($b, 0, $n) -replace '^\uFEFF', '') -notmatch '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)') { return $false }
+    $first = (To-Utc $Matches[1]).ToLocalTime(); $now = [DateTime]::Now
+    if ($first.Year -eq $now.Year -and $first.Month -eq $now.Month) { return $false }
+    return [bool](With-Lock {
+        if (-not (Test-Path -LiteralPath $LogFile)) { return $false }
+        $stem = "lease.$($first.ToString('yyyyMM'))"; $to = Join-Path $Dir "$stem.log"; $k = 2
+        while (Test-Path -LiteralPath $to) { $to = Join-Path $Dir "$stem-$k.log"; $k++ }
+        Move-Item -LiteralPath $LogFile -Destination $to -ErrorAction Stop
+        # The sinks read lease.log by byte offset: the new file starts at 0.
+        $pf = Join-Path $Dir 'sinks.pos'; if (Test-Path -LiteralPath $pf) { [IO.File]::WriteAllText($pf, '0') }
+        Log-Line "roll log - older lines are in $(Split-Path -Leaf $to)"; return $true
+    })
 }
 function Recent-Jobs([int]$Hours = 13) {
     if (-not (Test-Path -LiteralPath $JobDir)) { return @() }
@@ -1132,6 +1152,7 @@ function Dispatch-Pass {
     # call from any process: queued -> starting flips under the lease mutex, so a job starts once. Also settles jobs whose runner
     # died and queued jobs that fell out of the queue. The runner is `run -JobId` (waits for a quiet GPU, takes the lease tied to
     # itself, starts the command, releases, records the exit code).
+    try { [void](Roll-Log) } catch {}
     if (-not (Test-Path -LiteralPath $JobDir)) { return @() }
     try { [void](Prune-Jobs) } catch {}
     $begun = @()
@@ -1547,6 +1568,8 @@ function Tree-Working([int]$Root, [hashtable]$Seen = @{}) {
 function Lease-Busy([string]$Name, $L, $Procs) {
     # Is anything using this lease? A command it started, or anything of its kind on the box, whoever's it is, as long as it
     # is working (Proc-Working: CPU moved in the last -IdleCpuMin). A false yes only keeps a lease a while longer.
+    # A job's command holds its lease while it lives, working or not: a running job is never released. Its cap and alarm handle a hang.
+    if ($L.childPid -and [string]$L.childPidStart -and (Pid-Is ([int]$L.childPid) ([string]$L.childPidStart)) -and (Lease-Job $L @('running'))) { return $true }
     if ($L.childPid -and (Get-Process -Id ([int]$L.childPid) -ErrorAction SilentlyContinue) -and (Tree-Working ([int]$L.childPid))) { return $true }
     $lt = $Traits.leases[$Name]
     if (-not $lt) { return $true }
@@ -2064,6 +2087,13 @@ function Build-Groups($Procs, $Cov) {
     return , $out
 }
 function Sink-Err([string]$Msg) { try { [IO.File]::AppendAllText((Join-Path $Dir 'sinks.err.log'), "$(Now-Iso) $Msg`r`n", $Utf8) } catch {} }
+function Cop-Err([string]$Pass, $E) {
+    # A cop pass that throws in the board window: shown on the board, logged as cop-error once per pass per 10 minutes.
+    $msg = "$Pass`: $($E.Exception.Message)"; $now = [DateTime]::UtcNow; $script:CopErr = @{ msg = $msg; at = $now }
+    if (-not $script:CopErrAt) { $script:CopErrAt = @{} }
+    if ($script:CopErrAt[$Pass] -and ($now - $script:CopErrAt[$Pass]).TotalMinutes -lt 10) { return }
+    $script:CopErrAt[$Pass] = $now; try { Log-Line "cop-error $msg" } catch {}
+}
 function Run-Hook($H, $Ev) {
     # A hook starts detached and windowless, and inherits none of the cop's handles. The event reaches it only as environment
     # (THOR_AT, THOR_EVENT, THOR_LEASE, THOR_BY, THOR_TEXT, THOR_LINE), never spliced into its command line.
@@ -2129,12 +2159,12 @@ function Board-Model {
         $cp = Cop-Pass $m.procs $m.leases
         if ($cp.killed.Count) { $script:CopKills += $cp.killed.Count; Start-Sleep -Milliseconds 800; $m.procs = Get-Procs; $m.gpu = Get-Gpu 2 }
     }
-    if ($script:CopOn) { try { if ((Reap-Pass $m.procs $m.leases).Count) { $m.leases = Get-Leases } } catch {} }
-    if ($script:CopOn) { try { if (@(Cap-Pass $m.leases).Count) { $m.leases = Get-Leases; $m.procs = Get-Procs } } catch {} }
-    if ($script:CopOn) { try { if (@(Preempt-Pass $m.leases).Count) { $m.leases = Get-Leases; $m.procs = Get-Procs } } catch {} }
-    if ($script:CopOn) { try { if (@(Alarm-Pass $m.leases).Count) { $m.leases = Get-Leases } } catch {} }
-    if ($script:CopOn) { try { if ((Dispatch-Pass).Count) { $m.leases = Get-Leases } } catch {} }
-    if ($script:CopOn) { try { [void](Sink-Pass) } catch {} }
+    if ($script:CopOn) { try { if ((Reap-Pass $m.procs $m.leases).Count) { $m.leases = Get-Leases } } catch { Cop-Err 'reap' $_ } }
+    if ($script:CopOn) { try { if (@(Cap-Pass $m.leases).Count) { $m.leases = Get-Leases; $m.procs = Get-Procs } } catch { Cop-Err 'cap' $_ } }
+    if ($script:CopOn) { try { if (@(Preempt-Pass $m.leases).Count) { $m.leases = Get-Leases; $m.procs = Get-Procs } } catch { Cop-Err 'preempt' $_ } }
+    if ($script:CopOn) { try { if (@(Alarm-Pass $m.leases).Count) { $m.leases = Get-Leases } } catch { Cop-Err 'alarm' $_ } }
+    if ($script:CopOn) { try { if ((Dispatch-Pass).Count) { $m.leases = Get-Leases } } catch { Cop-Err 'dispatch' $_ } }
+    if ($script:CopOn) { try { [void](Sink-Pass) } catch { Cop-Err 'sink' $_ } }
     $m.cov = Coverage $m.procs $m.leases
     $m.reasons = Quiet-Reasons $m.gpu $m.procs $m.leases
     $m.queues = @{}; foreach ($n in $Names) { $m.queues[$n] = @(Status-Queue $n $m.leases[$n]) }
@@ -2344,8 +2374,6 @@ function Ansi-Rows($M, [int]$Width, [int]$Height) {
     }
     if (-not $any) { Add @((Seg '  nothing running: no editor, -game, commandlet, LLM, imagegen or build' $K.dim)) }
     Add @()
-    # sessions, trees and flags (thor_traffic.ps1)
-    foreach ($tfr in (Traffic-Rows)) { $rows.Add($tfr) }
     # recent: as many as fit
     Rule 'RECENT'
     $room = [Math]::Max(3, $Height - $rows.Count - 2)
@@ -2355,7 +2383,8 @@ function Ansi-Rows($M, [int]$Width, [int]$Height) {
         $vc = switch -Regex ($e.verb) { '^take|^renew' { $K.cyan } '^release|^unqueue' { $K.green } '^queue' { $K.amber } '^dequeue|^lapse|forced|^cop|^reap|^park-long|^job-overrun|^over-cap' { $K.red } default { $K.txt } }
         Add @((Seg "  $($e.t)  " $K.dim), (Seg ('{0,-11}' -f $e.verb) $vc), (Seg ('{0,-7}' -f $e.lease) $K.txt), (Seg ('{0,-6}' -f $e.by) $K.hi), (Seg "  $($e.rest)" $K.dim))
     }
-    Add @((Seg "  q quits  $($Ch.mid)  t alerts on/off  $($Ch.mid)  r re-reads sessions  $($Ch.mid)  $(Show-Path $Dir)  $($Ch.mid)  -Plain for plain text  $($Ch.mid)  COP: $(Cop-Text)" $K.dim))
+    Add @((Seg "  q quits  $($Ch.mid)  t alerts on/off  $($Ch.mid)  $(Show-Path $Dir)  $($Ch.mid)  -Plain for plain text  $($Ch.mid)  COP: $(Cop-Text)" $K.dim))
+    if ($script:CopErr -and ([DateTime]::UtcNow - $script:CopErr.at).TotalMinutes -lt 2) { Add @((Seg "  COP ERROR  $($script:CopErr.msg)" $K.red)) }
     return , $rows
 }
 function Show-Ansi($M) {
@@ -2369,47 +2398,11 @@ function Show-Ansi($M) {
     [void]$sb.Append("$($script:E)[J")
     [Console]::Write($sb.ToString())
 }
-# ---- board extras: timeline, sessions (optional thor_traffic.ps1 beside this script), toasts, keys ------------------------
-$script:Tf = @{ data = $null; at = $null; proc = $null; task = $null; err = ''; next = [DateTime]::MinValue; started = $null }
-$script:Al = @{ on = -not $NoToast; primed = $false; prev = @{}; over = @{}; late = @{}; bad = @{}; flags = @{}; flagsPrimed = $false
-    tfAt = $null; logAt = ''; quietRun = 0; quietSaid = $true; pending = New-Object Collections.Generic.List[string]; shown = [DateTime]::MinValue; count = 0 }
+# ---- board extras: timeline, toasts, keys --------------------------------------------------------- ------------------------
+$script:Al = @{ on = -not $NoToast; primed = $false; prev = @{}; over = @{}; late = @{}; bad = @{}
+    logAt = ''; quietRun = 0; quietSaid = $true; pending = New-Object Collections.Generic.List[string]; shown = [DateTime]::MinValue; count = 0 }
 $script:ToastApp = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
-function Poll-Traffic {
-    # Non-blocking: `thor_traffic.ps1 status -Json` takes ~10 s, so it runs as a hidden process every -TrafficEvery s and
-    # the board shows its last answer.
-    $tf = $script:Tf
-    if ($tf.proc) {
-        if (-not $tf.proc.HasExited) {
-            if (([DateTime]::UtcNow - $tf.started).TotalSeconds -gt 120) {
-                try { $tf.proc.Kill() } catch {}
-                $tf.proc.Dispose(); $tf.proc = $null; $tf.err = 'thor_traffic ran over 2 min (stopped)'; $tf.next = [DateTime]::UtcNow.AddSeconds($TrafficEvery)
-            }
-            return
-        }
-        try {
-            $txt = $tf.task.Result
-            if ([string]::IsNullOrWhiteSpace($txt)) { throw "no output (exit $($tf.proc.ExitCode))" }
-            $tf.data = $txt | ConvertFrom-Json; $tf.at = [DateTime]::UtcNow; $tf.err = ''
-        } catch { $tf.err = "thor_traffic: $($_.Exception.Message)" }
-        $tf.proc.Dispose(); $tf.proc = $null; $tf.next = [DateTime]::UtcNow.AddSeconds([Math]::Max(10, $TrafficEvery))
-    }
-    if ([DateTime]::UtcNow -lt $tf.next) { return }
-    $tp = if ($TrafficScript) { $TrafficScript } else { Join-Path $PSScriptRoot 'thor_traffic.ps1' }
-    if ($NoTraffic -or $Fixture -or -not (Test-Path -LiteralPath $tp)) { $tf.next = [DateTime]::UtcNow.AddSeconds(300); $tf.off = $true; return }
-    $psi = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$tp`" status -Json")
-    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
-    try {
-        $tf.proc = [Diagnostics.Process]::Start($psi); $tf.started = [DateTime]::UtcNow
-        $tf.task = $tf.proc.StandardOutput.ReadToEndAsync(); [void]$tf.proc.StandardError.ReadToEndAsync()
-    } catch { $tf.err = "thor_traffic: $($_.Exception.Message)"; $tf.proc = $null; $tf.next = [DateTime]::UtcNow.AddSeconds(60) }
-}
-function Traffic-On {
-    $tp = if ($TrafficScript) { $TrafficScript } else { Join-Path $PSScriptRoot 'thor_traffic.ps1' }
-    return -not $NoTraffic -and -not $Fixture -and (Test-Path -LiteralPath $tp)
-}
 function Show-Path([string]$P) { if ($env:USERPROFILE -and $P.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) { return '~' + $P.Substring($env:USERPROFILE.Length) }; return $P }
-function Stop-Traffic { $p = $script:Tf.proc; if ($p) { try { if (-not $p.HasExited) { $p.Kill() } } catch {} } }
 function Who-Style([string]$Who) {
     # One background colour per name, the same on every row and every redraw.
     $pal = @($script:K.bcyan, $script:K.bmag, $script:K.bblue, $script:K.borange, $script:K.bgreen, $script:K.bamber)
@@ -2468,47 +2461,6 @@ function Timeline-Rows($M, [int]$Wid) {
     }
     return , $out
 }
-function Traffic-Rows {
-    # SESSIONS, trees and FLAGS from the last thor_traffic.ps1 read.
-    $KK = $script:K; $tf = $script:Tf; $out = New-Object Collections.Generic.List[object]
-    if (-not (Traffic-On)) { return , $out }   # no thor_traffic.ps1 beside this script (or -NoTraffic / -Fixture): no SESSIONS strip
-    function A2($Segs) { $out.Add(@{ s = $Segs; fill = '' }) }
-    $age = if ($tf.at) { 'read {0}s ago' -f [int]([DateTime]::UtcNow - $tf.at).TotalSeconds } elseif ($tf.proc) { 'reading' } else { 'no read yet' }
-    if ($tf.proc -and $tf.at) { $age += ', re-reading' }
-    A2 @((Seg ' SESSIONS ' $KK.hi), (Seg "$($script:Ch.h * 2) thor_traffic $age " $KK.dim), (Seg ($script:Ch.h * 200) $KK.dim))
-    if ($tf.err) { A2 @((Seg "  $($tf.err)" $KK.amber)) }
-    $d = $tf.data
-    if (-not $d) { A2 @((Seg '  (the first read takes ~10 s)' $KK.dim)); A2 @(); return , $out }
-    $ss = @($d.sessions | Where-Object { $_ })
-    if (-not $ss.Count) { A2 @((Seg '  no session signs in the last hour' $KK.dim)) }
-    foreach ($se in ($ss | Select-Object -First 8)) {
-        $last = if ($se.last) { To-Utc $se.last } else { $null }
-        $mins = if ($last) { [int][Math]::Floor(([DateTime]::UtcNow - $last).TotalMinutes) } else { 99999 }
-        $dotc = if ($se.leases -or $se.procs) { $KK.green } elseif ($se.queued) { $KK.amber } elseif ($mins -le 15) { $KK.cyan } else { $KK.dim }
-        $what = @()
-        if ($se.leases) { $what += "holds $($se.leases)" }
-        if ($se.queued) { $what += "waits $($se.queued)" }
-        if ($se.procs) { $what += "runs $($se.procs)" }
-        $lastTxt = if ($last) { '{0} {1}' -f (Local-Hm $last), $(if ($mins -lt 1) { 'now' } else { "${mins}m ago" }) } else { '' }
-        $tail = [string]$se.lastWhat; if ($se.note) { $tail = "'$($se.note)'  $tail" }
-        A2 @((Seg '  ' ''), (Seg "$($script:Ch.dot) " $dotc), (Seg ('{0,-9}' -f (Short ([string]$se.id) 9)) $KK.hi), (Seg ('{0,-20} ' -f (Short ([string]$se.card) 20)) $KK.txt),
-            (Seg ('{0,-28} ' -f (Short ($what -join ', ') 28)) $KK.cyan), (Seg ('{0,-13}' -f $lastTxt) $KK.txt), (Seg "  $(Short $tail 90)" $KK.dim))
-    }
-    if ($ss.Count -gt 8) { A2 @((Seg "  +$($ss.Count - 8) more (thor_traffic.ps1)" $KK.dim)) }
-    $trees = @(foreach ($tr in @($d.trees | Where-Object { $_ })) {
-        $b = "$($tr.name) $($tr.head)"; if ($tr.dirty) { $b += " dirty $($tr.dirty)" }; if ($tr.behind) { $b += " behind $($tr.behind)" }; if ($tr.stale) { $b += ' STALE' }; $b
-    })
-    if ($trees.Count) { A2 @((Seg '  trees  ' $KK.dim), (Seg ($trees -join "  $($script:Ch.mid)  ") $KK.txt)) }
-    A2 @()
-    $fl = @($d.flags | Where-Object { $_ })
-    if ($fl.Count) {
-        A2 @((Seg ' FLAGS ' $KK.hi), (Pill "$($fl.Count)" $KK.bred), (Seg ' ' ''), (Seg ($script:Ch.h * 200) $KK.dim))
-        foreach ($f in ($fl | Select-Object -First 6)) { A2 @((Seg "  $f" $KK.red)) }
-        if ($fl.Count -gt 6) { A2 @((Seg "  +$($fl.Count - 6) more (thor_traffic.ps1)" $KK.dim)) }
-    } else { A2 @((Seg ' FLAGS ' $KK.hi), (Pill 'NONE' $KK.bgreen), (Seg '  no clashes, idle leases or unleased heavy work' $KK.dim)) }
-    A2 @()
-    return , $out
-}
 function Alert-Pill {
     $al = $script:Al
     if (-not $al.on) { return (Pill 'ALERTS OFF' $script:K.bgrey) }
@@ -2518,21 +2470,18 @@ function Show-Toast([string]$Title, [string[]]$Lines) {
     # A Windows toast through Windows PowerShell 5.1 (pwsh 7 has no WinRT); no window, nothing waited on.
     $tx = @($Title) + @($Lines | Select-Object -First 2) | ForEach-Object { '<text>' + [Security.SecurityElement]::Escape([string]$_) + '</text>' }
     $xml = '<toast><visual><binding template="ToastGeneric">' + ($tx -join '') + '</binding></visual></toast>'
+    # The XML goes in as base64, never as a string literal: PowerShell ends a '...' string at a curly quote too, so a note could run as code.
     $code = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; " +
         "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; " +
-        "`$x = New-Object Windows.Data.Xml.Dom.XmlDocument; `$x.LoadXml('" + ($xml -replace "'", "''") + "'); " +
+        "`$x = New-Object Windows.Data.Xml.Dom.XmlDocument; `$x.LoadXml([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($xml)) + "'))); " +
         "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('$($script:ToastApp)').Show((New-Object Windows.UI.Notifications.ToastNotification `$x))"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'), "-NoProfile -NonInteractive -EncodedCommand $enc")
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     try { [void][Diagnostics.Process]::Start($psi) } catch {}
 }
-function Flag-Key([string]$F) {
-    # A flag's identity without the times and ages that change every read.
-    return ((($F -replace '\(?\d+(\.\d+)? ?(min|h|s) ago\)?', '') -replace '\d{1,2}:\d\d', '' -replace '\s+', ' ').Trim())
-}
 function Watch-Alerts($M) {
-    # Compares this pass with the last and toasts what changed. The first pass (and the first thor_traffic read) only primes.
+    # Compares this pass with the last and toasts what changed. The first pass only primes.
     $al = $script:Al; $ev = New-Object Collections.Generic.List[string]; $now = $M.now
     foreach ($n in $Names) {
         $x = $M.leases[$n]; $up = $n.ToUpper()
@@ -2580,16 +2529,6 @@ function Watch-Alerts($M) {
     if ($M.reasons.Count) { $al.quietRun = 0; $al.quietSaid = $false }
     else { $al.quietRun++; if ($al.quietRun -ge 2 -and -not $al.quietSaid) { $al.quietSaid = $true; $ev.Add('GPU is quiet: a timing run could start now') } }
     if (-not $al.primed) { $al.primed = $true; $al.quietSaid = -not $M.reasons.Count; $ev.Clear() }
-    # thor_traffic flags, once per read
-    $tf = $script:Tf
-    if ($tf.data -and $tf.at -ne $al.tfAt) {
-        $al.tfAt = $tf.at; $seen = @{}
-        foreach ($f in @($tf.data.flags | Where-Object { $_ })) {
-            $fk = Flag-Key $f; $seen[$fk] = 1
-            if (-not $al.flags.ContainsKey($fk) -and $al.flagsPrimed) { $ev.Add(($f -replace '^!\s*', 'flag: ')) }
-        }
-        $al.flags = $seen; $al.flagsPrimed = $true
-    }
     if ($ev.Count) { $al.count += $ev.Count; if ($al.on) { foreach ($e1 in $ev) { $al.pending.Add($e1) } } }
     # at most one toast per 8 s; what piles up goes out together
     if ($al.pending.Count -and ([DateTime]::UtcNow - $al.shown).TotalSeconds -ge 8) {
@@ -2600,16 +2539,14 @@ function Watch-Alerts($M) {
     }
 }
 function Wait-Keys([int]$Sec) {
-    # Sleeps up to $Sec while polling thor_traffic and the keyboard. q or Esc: $true (quit); t: alerts on/off; r: re-read now.
+    # Sleeps up to $Sec while polling the keyboard. q or Esc: $true (quit); t: alerts on/off.
     $until = [DateTime]::UtcNow.AddSeconds($Sec)
     while ([DateTime]::UtcNow -lt $until) {
-        Poll-Traffic
         $ki = $null
         try { if ([Console]::KeyAvailable) { $ki = [Console]::ReadKey($true) } } catch {}
         if ($ki) {
             if ($ki.Key -eq [ConsoleKey]::Escape -or $ki.KeyChar -eq 'q' -or $ki.KeyChar -eq 'Q') { return $true }
             if ($ki.KeyChar -eq 't' -or $ki.KeyChar -eq 'T') { $script:Al.on = -not $script:Al.on; if (-not $script:Al.on) { $script:Al.pending.Clear() }; return $false }
-            if ($ki.KeyChar -eq 'r' -or $ki.KeyChar -eq 'R') { $script:Tf.next = [DateTime]::MinValue; Poll-Traffic; return $false }
         }
         Start-Sleep -Milliseconds 200
     }
@@ -2791,16 +2728,15 @@ switch ($Verb) {
         }
         try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
         Clear-Host; $lastW = -1
-        Poll-Traffic
         try {
             while ($true) {
                 $w = 0; try { $w = [Console]::WindowWidth } catch {}
                 if ($w -ne $lastW) { [Console]::Write("$($script:E)[2J"); $lastW = $w }
-                try { $bm = Board-Model; Poll-Traffic; try { Watch-Alerts $bm } catch {}; Show-Ansi $bm }
+                try { $bm = Board-Model; try { Watch-Alerts $bm } catch { Cop-Err 'alerts' $_ }; Show-Ansi $bm }
                 catch { [Console]::Write("$($script:E)[H$($script:K.red)thor watch: $($_.Exception.Message) (retrying)$($script:R0)$($script:E)[K") }
                 if (Wait-Keys ([Math]::Max(2, $Every))) { break }
             }
-        } finally { Stop-Traffic; [Console]::Write("$($script:E)[0m$($script:E)[?25h`n") }
+        } finally { [Console]::Write("$($script:E)[0m$($script:E)[?25h`n") }
     }
     'unqueue' {
         Need-By; Need-Lease

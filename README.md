@@ -275,7 +275,7 @@ A box's settings can live in `%USERPROFILE%\.thor\config.json` instead of a wrap
 { "dir": "D:\\thor-state", "profile": "profile.json", "mutex": "ThorTraffic", "jobDays": 0 }
 ```
 
-Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`, `trafficScript`. Each one stands in for its variable below. A variable that is set wins over the file, and a flag wins over both. Relative paths are read from the config's folder. `THOR_CONFIG` names another file, and `none` skips it. An unknown key stops the tool.
+Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`. Each one stands in for its variable below. A variable that is set wins over the file, and a flag wins over both. Relative paths are read from the config's folder. `THOR_CONFIG` names another file, and `none` skips it. An unknown key stops the tool.
 
 | variable / flag | default | |
 |---|---|---|
@@ -296,7 +296,7 @@ Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `jobDays`, `scratch`
 
 ## Thor Night wallpaper
 
-<p align="center"><img src="docs/img/wallpaper.jpg" alt="The Thor Night wallpaper: a starfield over radio telescopes, a clock, and a panel with CPU, RAM, GPU and VRAM meters, the Thor leases, queued jobs, sessions, services and free disk space (demo data)" width="100%"></p>
+<p align="center"><img src="docs/img/wallpaper.jpg" alt="The Thor Night wallpaper: a starfield over radio telescopes, a clock, and a panel with CPU, RAM, GPU and VRAM meters, the Thor leases, queued jobs, services and free disk space (demo data)" width="100%"></p>
 
 The board lives in a terminal; the wallpaper puts the same picture on your desktop. `wallpaper\` is a
 [Wallpaper Engine](https://store.steampowered.com/app/431960/Wallpaper_Engine/) web wallpaper in three scenes (Sky,
@@ -314,8 +314,7 @@ python .\wallpaper\thor_hud.py --demo                                           
 
 The installer finds Wallpaper Engine through your Steam library folders (`-WallpaperEngine` overrides it), builds
 `thor_sky`, `thor_valley` and `thor_tower` into its `myprojects` folder, and writes each scene's `cfg.js`. Lease names
-follow `-Leases` (default `gpu, editor, build`), so match them to your profile. The SESSIONS strip appears only when the
-state folder has a `sessions\` directory, which `thor.ps1` itself doesn't write. The panel uses Bahnschrift, which ships
+follow `-Leases` (default `gpu, editor, build`), so match them to your profile. The panel uses Bahnschrift, which ships
 with Windows 10 and 11. The background images were generated for this project with FLUX.2 klein (Apache 2.0) and are
 covered by the repo's MIT license.
 
@@ -356,7 +355,7 @@ covered by the repo's MIT license.
 ## Tests
 
 ```powershell
-pwsh .\tests\run-tests.ps1     # 445 end-to-end checks in a throwaway state folder, about 15 min; no GPU needed
+pwsh .\tests\run-tests.ps1     # 450 end-to-end checks in a throwaway state folder, about 15 min; no GPU needed
 ```
 
 CI runs the same suite on `windows-latest`. It includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
