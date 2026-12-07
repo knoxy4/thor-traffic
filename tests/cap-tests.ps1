@@ -34,8 +34,10 @@ if ($env:THOR_TEST_READS) {
 $src = [IO.File]::ReadAllText((Resolve-Path $Tool).Path)
 $mark = '# ---- verbs ---'
 if ($src.IndexOf($mark) -lt 0) { throw 'no verbs marker in the tool' }
-$mx = 'Global\T' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '_'
-$shipped = $src.Replace($mark, $stub + $mark).Replace('$CapPadMin = 5', "`$CapPadMin = $Pad").Replace('Global\ThorTraffic_', $mx)
+# THOR_MUTEX gives the copies (and every runner they start) their own locks, so a live cop or queue on the box can't reach the suite.
+$env:THOR_MUTEX = 'T' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+if ($src.IndexOf('$CapPadMin = 5') -lt 0) { throw 'no $CapPadMin = 5 in the tool' }
+$shipped = $src.Replace($mark, $stub + $mark).Replace('$CapPadMin = 5', "`$CapPadMin = $Pad")
 [IO.File]::WriteAllText($tlOff, $shipped, (New-Object Text.UTF8Encoding $true))
 [IO.File]::WriteAllText($tlOn, $shipped.Replace('$LaneBreakOn = $false', '$LaneBreakOn = $true'), (New-Object Text.UTF8Encoding $true))
 [IO.File]::WriteAllText((Join-Path $D 'fake_gpu.txt'), '500,5')
@@ -504,6 +506,7 @@ try {
     $stubName = [regex]::Escape($Work)
     foreach ($c in @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe' or Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match $stubName })) { Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue }
     $env:THOR_SCRATCH = $null
+    Remove-Item Env:\THOR_MUTEX -ErrorAction SilentlyContinue
     if (-not $Keep) { Start-Sleep -Seconds 1; Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Write-Host ""
