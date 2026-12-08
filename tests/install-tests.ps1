@@ -19,7 +19,9 @@ function Check([string]$Name, [bool]$Cond) {
     if ($Cond) { $script:pass++; Write-Host "PASS $Name" -ForegroundColor Green }
     else { $script:fail++; Write-Host "FAIL $Name" -ForegroundColor Red; Write-Host ($script:out -split "`n" | Select-Object -First 15 | Out-String) }
 }
-function Run([string]$Script) { $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $Script @args 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
+# Windows PowerShell 5.1 turns a child's stderr line into a terminating error under Stop: native calls run under Continue.
+function Native([scriptblock]$B) { $ErrorActionPreference = 'Continue'; & $B }
+function Run([string]$Script) { $ErrorActionPreference = 'Continue'; $o = & $Shell -NoProfile -ExecutionPolicy Bypass -File $Script @args 2>&1 | ForEach-Object { "$_" }; $script:out = $o -join "`n"; return $LASTEXITCODE }
 function Put([string]$Path, $Obj) { New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null; [IO.File]::WriteAllText($Path, ($Obj | ConvertTo-Json -Depth 5), $U8) }
 $py = @('python', 'python3') | ForEach-Object { Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue } | Select-Object -First 1
 $keepLad = $env:LOCALAPPDATA
@@ -84,7 +86,7 @@ try {
     $x = Run $wall -WallpaperEngine (Join-Path $Work 'no-such-folder')
     Check 'install-wallpaper: a missing Wallpaper Engine folder is a clear error' ($x -ne 0 -and $script:out -match 'Wallpaper Engine not found')
     $we = Join-Path $Work 'we'; New-Item -ItemType Directory -Force $we | Out-Null
-    $o = & $Shell -NoProfile -ExecutionPolicy Bypass -Command "& '$wall' -WallpaperEngine '$we' -Port 47999 -Leases gpu,train; exit `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" }
+    $o = Native { & $Shell -NoProfile -ExecutionPolicy Bypass -Command "& '$wall' -WallpaperEngine '$we' -Port 47999 -Leases gpu,train; exit `$LASTEXITCODE" 2>&1 | ForEach-Object { "$_" } }
     $x = $LASTEXITCODE; $script:out = $o -join "`n"
     $proj = Join-Path $we 'projects\myprojects'
     $ok = $x -eq 0
@@ -122,12 +124,12 @@ try {
             $D = Join-Path $Work ('hud-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
             $L = $c.L; $L.lease = 'gpu'; $L.taken = (& $iso -30)
             Put (Join-Path $D 'leases\gpu.json') $L
-            $st = (& $Shell -NoProfile -ExecutionPolicy Bypass -File $thor status -Json -Dir $D 2>$null | Out-String | ConvertFrom-Json).leases.gpu.state
-            $hb = & $py.Source -c $hudPy $hd $D 2>&1 | Out-String
+            $st = (Native { & $Shell -NoProfile -ExecutionPolicy Bypass -File $thor status -Json -Dir $D 2>$null | Out-String } | ConvertFrom-Json).leases.gpu.state
+            $hb = Native { & $py.Source -c $hudPy $hd $D 2>&1 | Out-String }
             $script:out = "thor.ps1: $st; thor_hud.py: $hb"
             Check "HUD liveness matches Lease-State: $($c.name) ($st)" ((($st -eq 'live') -eq ($hb.Trim() -eq '"a"')) -and $st)
         }
-        $o = & $py.Source -m unittest discover -s $PSScriptRoot -p 'test_*.py' 2>&1 | ForEach-Object { "$_" }
+        $o = Native { & $py.Source -m unittest discover -s $PSScriptRoot -p 'test_*.py' 2>&1 | ForEach-Object { "$_" } }
         $x = $LASTEXITCODE; $script:out = $o -join "`n"
         $ran = [regex]::Match($script:out, 'Ran (\d+) tests?')
         Check "HUD unit tests (test_thor_hud.py): $(if ($ran.Success) { $ran.Groups[1].Value } else { 0 }) ran, all passed" ($x -eq 0 -and $ran.Success -and [int]$ran.Groups[1].Value -gt 0)
