@@ -278,7 +278,7 @@ try {
     finally { $env:THOR_JOB_DAYS = $null }
     Check 'prune: THOR_JOB_DAYS=0 keeps an old finished job' (Test-Path $fp)
     # --- a GPU field nvidia-smi can't report ([N/A]) is no reading, not a crash
-    $fakeSmi = Join-Path $Work 'fake-smi'; New-Item -ItemType Directory -Force $fakeSmi | Out-Null
+    $fakeSmi = "$D-smi"; New-Item -ItemType Directory -Force $fakeSmi | Out-Null
     [IO.File]::WriteAllText((Join-Path $fakeSmi 'nvidia-smi.cmd'), "@echo 1000, 12288, [N/A]`r`n")
     $pathWas = $env:PATH; $env:PATH = "$fakeSmi;$env:PATH"
     try { $rc = T status } finally { $env:PATH = $pathWas }
@@ -302,7 +302,7 @@ try {
 } finally {
     if ($srv) { try { Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue } catch {} }
     if (-not $Keep) { Start-Sleep -Seconds 1
-        Remove-Item $D, "$D-demo", "$D-ml", "$D-probe-port.txt", "$D-probe-body.txt", "$D-probe.json" -Recurse -Force -ErrorAction SilentlyContinue }
+        Remove-Item $D, "$D-demo", "$D-ml", "$D-probe-port.txt", "$D-probe-body.txt", "$D-probe.json", "$D-smi" -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Write-Host ""
 Write-Host "$pass passed, $fail failed" -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
