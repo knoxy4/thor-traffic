@@ -84,7 +84,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             $known = @('2025-06-18', '2025-03-26', '2024-11-05')
             $want = if ($m.params -and $m.params.protocolVersion) { [string]$m.params.protocolVersion } else { '' }
             $pv = if ($want -in $known) { $want } else { $known[0] }
-            Reply $id ([ordered]@{ protocolVersion = $pv; capabilities = [ordered]@{ tools = @{} }; serverInfo = [ordered]@{ name = 'thor-traffic'; version = '1.2.1' } })
+            Reply $id ([ordered]@{ protocolVersion = $pv; capabilities = [ordered]@{ tools = @{} }; serverInfo = [ordered]@{ name = 'thor-traffic'; version = '1.3.0' } })
         }
         'ping' { Reply $id @{} }
         'tools/list' {

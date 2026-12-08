@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/img/banner.jpg" alt="Thor Traffic Control" width="100%"></p>
 
 <p align="center">
-  <img alt="PowerShell 7" src="https://img.shields.io/badge/PowerShell-7%2B-5391FE?logo=powershell&logoColor=white">
+  <img alt="PowerShell 7 and 5.1" src="https://img.shields.io/badge/PowerShell-7%20%7C%205.1-5391FE?logo=powershell&logoColor=white">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white">
   <img alt="Unreal Engine 5" src="https://img.shields.io/badge/Unreal%20Engine-5-313131?logo=unrealengine&logoColor=white">
   <a href="https://github.com/knoxy4/thor-traffic/actions/workflows/test.yml"><img alt="tests" src="https://github.com/knoxy4/thor-traffic/actions/workflows/test.yml/badge.svg"></a>
@@ -19,7 +19,8 @@ It ships with an Unreal Engine preset, **the GPU, the editor, the C++ build**, b
 file swaps in your own leases and process kinds: `profiles\ml.json` sets up a model-and-training box with `gpu`, `build`
 and `bench`.
 
-One PowerShell file. No server, no service account, no database: state is a folder of JSON files guarded by a named mutex.
+Plain PowerShell: `thor.ps1` and its `lib\` folder, nothing to install. No server, no service account, no database: state is
+a folder of JSON files guarded by a named mutex.
 
 <p align="center"><img src="docs/img/board.png" alt="The Thor board: GPU load, leases with countdowns, the queue, a 90-minute timeline, running processes tagged by the lease that covers them, and the event log" width="100%"></p>
 
@@ -57,7 +58,9 @@ cd thor-traffic
 ```
 
 `thor.ps1` is the entry point; the code it runs lives in `lib\` beside it, so a copy of the tool is the file and that folder
-together. Run it from the clone, or copy both.
+together. Run it from the clone, or copy both. `install-cop.ps1 -Print` shows the task it would register without registering
+it, `-Check` says whether a cop is running, and `install-board.ps1 -ShortcutDir <folder>` puts the shortcut somewhere other
+than the desktop.
 
 Then tell your agents the rules — paste [`examples/AGENT_RULES.md`](examples/AGENT_RULES.md) into their `CLAUDE.md` /
 `AGENTS.md` / system prompt. That block is the whole integration; there is no SDK.
@@ -327,7 +330,7 @@ covered by the repo's MIT license.
 
 - **Advisory.** Leases only hold if every agent takes them. The cop enforces the GPU rule for `-game`/packaged runs; the
   rest relies on your agents following the rules block (they do, if it's in their prompt).
-- **Windows + PowerShell 7**, NVIDIA for the GPU gate (`nvidia-smi`). Without it the gate reports "no reading", timed runs
+- **Windows**, PowerShell 7 or Windows PowerShell 5.1 (the board's shortcut and the MCP server want 7), NVIDIA for the GPU gate (`nvidia-smi`). Without it the gate reports "no reading", timed runs
   wait, and the cop never releases a `gpu` lease.
 - **A timed `gpu` job without `-Quiet` runs on whatever the card is doing.** The only guard is the reminder `submit` prints,
   so put `-Quiet` in your perf scripts.
@@ -360,7 +363,7 @@ covered by the repo's MIT license.
 ## Tests
 
 ```powershell
-pwsh .\tests\run-tests.ps1     # about 480 end-to-end checks in a throwaway state folder, about 25 min; no GPU needed
+pwsh .\tests\run-tests.ps1     # about 510 end-to-end checks in a throwaway state folder, about 25 min; no GPU needed
 ```
 
 `tests\install-tests.ps1` covers the installers and the HUD feed without touching the box: `install-cop.ps1 -Print` and
@@ -376,10 +379,10 @@ already running, hold the lock on purpose and never stall a live queue. It also 
 runners and real process trees in the same kind of copy, with the cap's pad cut to 0.1 min so a cap falls in seconds.
 `tests\cop-tests.ps1` drives the cop's stop path the same way: real sleeper processes, presented as agent, human
 and covered `-game` runs, are stopped or spared for real, with the `cop-kill` line, the `-abslog` note and `THOR_COP.txt` checked.
-Add `-Shell powershell`, to the whole suite or to either of those alone, to check it under Windows PowerShell 5.1.
+Add `-Shell powershell`, to the whole suite or to any one suite, to check it under Windows PowerShell 5.1.
 
 ```powershell
-pwsh .\tests\lint.ps1     # PSScriptAnalyzer (PSScriptAnalyzerSettings.psd1) on every .ps1 and .psd1; ruff (ruff.toml) on thor_hud.py
+pwsh .\tests\lint.ps1     # PSScriptAnalyzer (PSScriptAnalyzerSettings.psd1) on every .ps1 and .psd1; ruff (ruff.toml) on the Python files
 ```
 
 CI runs the lint on `ubuntu-latest` and the suite on `windows-latest`, under PowerShell 7 and Windows PowerShell 5.1.
