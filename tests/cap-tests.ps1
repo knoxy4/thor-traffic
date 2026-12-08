@@ -40,6 +40,7 @@ if ($src.IndexOf('$CapPadMin = 5') -lt 0) { throw 'no $CapPadMin = 5 in the tool
 $shipped = $src.Replace($mark, $stub + $mark).Replace('$CapPadMin = 5', "`$CapPadMin = $Pad")
 [IO.File]::WriteAllText($tlOff, $shipped, (New-Object Text.UTF8Encoding $true))
 [IO.File]::WriteAllText($tlOn, $shipped.Replace('$LaneBreakOn = $false', '$LaneBreakOn = $true'), (New-Object Text.UTF8Encoding $true))
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Tool) 'lib') -Destination $Work -Recurse -Force   # the copy dot-sources its modules from lib\ beside it
 [IO.File]::WriteAllText((Join-Path $D 'fake_gpu.txt'), '500,5')
 
 $script:pass = 0; $script:fail = 0; $script:last = ''; $script:bgs = @()

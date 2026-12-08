@@ -28,6 +28,7 @@ if ($src.IndexOf($mark) -lt 0) { throw 'no verbs marker in the tool' }
 # THOR_MUTEX gives the copy (and every runner it starts) its own locks, so a live cop or queue on the box can't reach the suite.
 $env:THOR_MUTEX = 'T' + [Guid]::NewGuid().ToString('N').Substring(0, 8); $lockName = "Global\$($env:THOR_MUTEX)_lease"
 [IO.File]::WriteAllText($tl, $src.Replace($mark, $stub + $mark), (New-Object Text.UTF8Encoding $true))
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Tool) 'lib') -Destination $Work -Recurse -Force   # the copy dot-sources its modules from lib\ beside it
 
 $script:pass = 0; $script:fail = 0; $script:last = ''; $script:bgs = @()
 function Check($Name, $Cond) {
