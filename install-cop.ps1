@@ -3,8 +3,9 @@
 # re-checks every 5 minutes so a cop that died comes back. -CopWait: while a board window's cop holds the cop mutex, the
 # task's cop waits and takes over when that window closes. The cop pass also runs the dispatcher, so queued jobs start
 # even when nobody is watching.
-# Usage: .\install-cop.ps1 [-Check] [-Uninstall] [-StartNow] [-Dir <state dir>]
-param([switch]$Check, [switch]$Uninstall, [switch]$StartNow, [string]$TaskName = 'ThorTraffic cop', [string]$Dir = '')
+# Usage: .\install-cop.ps1 [-Check] [-Uninstall] [-StartNow] [-Dir <state dir>] [-Print]
+# -Print shows the command the task would run, as JSON, and registers nothing.
+param([switch]$Check, [switch]$Uninstall, [switch]$StartNow, [string]$TaskName = 'ThorTraffic cop', [string]$Dir = '', [switch]$Print)
 $ErrorActionPreference = 'Stop'
 $tl = Join-Path $PSScriptRoot 'thor.ps1'
 if (-not (Test-Path $tl)) { throw "missing $tl" }
@@ -50,7 +51,9 @@ if ($Dir) {
 }
 $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
 # conhost --headless gives the console app no window at all (a plain hidden start still opens one in Windows Terminal).
-$action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$pw`" $psArgs" -WorkingDirectory $PSScriptRoot
+$taskArgs = "--headless `"$pw`" $psArgs"
+if ($Print) { [ordered]@{ task = $TaskName; execute = $conhost; arguments = $taskArgs; workingDirectory = $PSScriptRoot } | ConvertTo-Json; exit 0 }
+$action = New-ScheduledTaskAction -Execute $conhost -Argument $taskArgs -WorkingDirectory $PSScriptRoot
 $user = "$env:USERDOMAIN\$env:USERNAME"
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)).Repetition

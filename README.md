@@ -363,6 +363,12 @@ covered by the repo's MIT license.
 pwsh .\tests\run-tests.ps1     # about 480 end-to-end checks in a throwaway state folder, about 25 min; no GPU needed
 ```
 
+`tests\install-tests.ps1` covers the installers and the HUD feed without touching the box: `install-cop.ps1 -Print` and
+`-Check`, `install-board.ps1` into throwaway folders (`-ShortcutDir`), `install-wallpaper.ps1` into a stand-in Wallpaper
+Engine folder, `thor_hud.py`'s lease liveness case by case against `thor.ps1`'s own, and the HUD's unit tests
+(`python -m unittest discover -s tests -p "test_*.py"`, which also run on Linux in CI). Under CI it also registers and
+removes a real cop task under a throwaway name.
+
 `tests\module-tests.ps1` checks the split into `lib\`: a lone `thor.ps1` refuses to run, and the per-pass caches give the
 answers a fresh read would. The suite includes `tests\quiet-wait-tests.ps1`, which stubs the GPU reading and the
 process list in a copy of `thor.ps1`, on its own mutexes, so it can move the card from noisy to quiet under a waiter that's

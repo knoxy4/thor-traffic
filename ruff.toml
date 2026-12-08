@@ -1,7 +1,10 @@
-# ruff (lint and format) for wallpaper/thor_hud.py: run through tests/lint.ps1 (CI does).
+# ruff (lint and format) for the Python files, thor_hud.py and its tests: run through tests/lint.ps1 (CI does).
 line-length = 120
 target-version = "py39"
 
 [lint]
 select = ["E", "F", "W", "B", "UP", "S"]
 ignore = ["S603", "S607", "S110"]   # subprocess of nvidia-smi by name, and the feed swallowing a reader error on purpose
+
+[lint.per-file-ignores]
+"tests/*" = ["S310"]   # the tests open http://127.0.0.1 URLs they build themselves

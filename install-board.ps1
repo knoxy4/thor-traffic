@@ -1,13 +1,13 @@
 # install-board.ps1 - a desktop shortcut that opens the Thor board in its own sized Windows Terminal window, plus a
 # "Thor Traffic" profile in Windows Terminal's dropdown (a settings fragment; your settings.json is never touched).
 # Clicking the shortcut again while the board is open just says so and closes the extra tab: one board at a time.
-# Usage: .\install-board.ps1 [-Uninstall] [-Cols 150] [-Rows 58]
-param([switch]$Uninstall, [int]$Cols = 150, [int]$Rows = 58)
+# Usage: .\install-board.ps1 [-Uninstall] [-Cols 150] [-Rows 58] [-ShortcutDir <folder; default: the desktop>]
+param([switch]$Uninstall, [int]$Cols = 150, [int]$Rows = 58, [string]$ShortcutDir = [Environment]::GetFolderPath('Desktop'))
 $ErrorActionPreference = 'Stop'
 $board = Join-Path $PSScriptRoot 'thor.ps1'
 $fragDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows Terminal\Fragments\ThorTraffic'
 $frag = Join-Path $fragDir 'thor_traffic.json'
-$lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Thor Traffic.lnk'
+$lnk = Join-Path $ShortcutDir 'Thor Traffic.lnk'
 if ($Uninstall) {
     Remove-Item $frag, $lnk -Force -ErrorAction SilentlyContinue
     Write-Host 'thor board: profile and shortcut removed' -ForegroundColor Green; exit 0
