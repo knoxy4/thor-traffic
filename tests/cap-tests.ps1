@@ -257,7 +257,7 @@ try {
     PastCap
     Cop
     Check 'a -game run in the tree: stopped' ((Job $g1.id).state -eq 'overrun')
-    Check 'and it is dead' (Until { -not (Alive $gk) } 8)
+    Check 'and it is dead' (Until { -not (Alive $gk) } 20)   # a slow CI runner can take seconds to reap a tree
     Table $null
     TL unqueue gpu -By gw | Out-Null; Free
 

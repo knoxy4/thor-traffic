@@ -21,7 +21,8 @@ Notes for agents and people changing this repo. They are not about using Thor; f
   when it loads.
 - `mcp/thor-mcp.ps1` is a stdio MCP wrapper. Every tool argument maps to a `thor.ps1` parameter.
 - `wallpaper/thor_hud.py` is the HUD feed, stdlib Python only. It reads the state folder directly, so it keeps its own
-  copy of lease liveness, which must stay in step with `Lease-State`.
+  copy of lease liveness, which must stay in step with `Lease-State`; `tests\install-tests.ps1` compares the two case by
+  case, and `tests\test_thor_hud.py` holds its unit tests.
 - `profiles/unreal.json` is the built-in Unreal table as a file. `run-tests.ps1` fails if the two differ by any value.
   In JSON, a regex's backslashes are escaped twice: `[\\/]` in PowerShell is `[\\\\/]` in JSON.
 
@@ -40,7 +41,7 @@ Keep each of these as the one copy. Don't inline a second version.
 ```powershell
 pwsh .\tests\run-tests.ps1                     # the whole suite; Windows only; about 25 min
 pwsh .\tests\run-tests.ps1 -Shell powershell   # the same under Windows PowerShell 5.1
-pwsh .\tests\cop-tests.ps1                     # a single suite (also: quiet-wait, cap, fix, gate, free, module)
+pwsh .\tests\cop-tests.ps1                     # a single suite (also: quiet-wait, cap, fix, gate, free, module, install)
 ```
 
 - The suite needs Windows: CIM, `cmd.exe`, `conhost`, and real processes and mutexes. It needs no GPU. On Linux it stops

@@ -13,6 +13,8 @@ jobs:
       - name: Lint
         shell: pwsh
         run: ./tests/lint.ps1
+      - name: HUD unit tests (Linux; the Windows job runs them too, with the pid checks)
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
   test:
     name: test (${{ matrix.shell }})
     runs-on: windows-latest
