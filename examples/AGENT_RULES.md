@@ -9,6 +9,7 @@ THOR TRAFFIC - this workstation is shared by several agents and a human. Leases 
   the GPU (a -game or packaged run, image generation, a local model).
 - Which lease: anything on the GPU = gpu (even while you hold editor) · the open editor or PIE = editor ·
   a C++ build or cook = build.
+  Not sure? <thor> check -Exe <exe> -ArgList '<args>' -By <you> says which lease the command needs and whether you hold it.
 - Hold it honestly: <thor> take <lease> -By <you> -For '<what>' -EstMin <minutes>; release it when done
   (<thor> release <lease> -By <you>). Your estimate is everyone else's wait time - don't lowball it.
 - A lease covers the work, not the session: release it the moment that step ends, before you wait on anything else,
