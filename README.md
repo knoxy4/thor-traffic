@@ -212,7 +212,7 @@ trains and serves models: a `gpu` lease, a `build` lease, and a plain `bench` le
 | `gate` | optional: the project gate. `classes[]` (`{ class, match, notInPy }`, first match wins on the job's command and the scripts it names), `project[]` (regexes whose group 1 is the project), `clash` (`class -> [classes it waits for]`), `running` (`process kind -> class`), `leaseClass` (`lease -> class` for a job that names a project and nothing else), `noScan` (a regex on `-Exe` whose argument scripts aren't read), `path[]` (regexes whose group 1 is the project file's full path: same-named projects in different folders don't clash). No `gate`, no gate. `profiles\unreal.json` has the preset's. |
 | `kinds.<kind>.neverStop` | it writes files that a kill would corrupt, so the cap never stops a job with one in its tree |
 | `kinds.<kind>.free` | it needs no lease (see Lease-free work below). Its rules are tried after all others, no lease may name it, and it must have `noise` |
-| `hooks[]` | `{ "on": <regex on the lease.log event>, "exe": ..., "args": ... }`: the cop starts `exe` detached for each matching line, with the event in `THOR_AT`, `THOR_EVENT`, `THOR_LEASE`, `THOR_BY`, `THOR_TEXT` and `THOR_LINE`, never in its command line. A webhook url is refused here: it goes in `THOR_WEBHOOK_URL` |
+| `hooks[]` | `{ "on": <regex on the lease.log event>, "exe": ..., "args": ... }`: the cop starts `exe` detached for each matching line, with the event in `THOR_AT`, `THOR_EVENT`, `THOR_LEASE`, `THOR_BY`, `THOR_TEXT` and `THOR_LINE` (plus `THOR_PID` on `cop-kill` and `strike` lines), never in its command line. A hook never sees `THOR_WEBHOOK_URL`. A webhook url is refused here: it goes in `THOR_WEBHOOK_URL` |
 
 Everything on one state folder has to use one profile. The dispatcher hands its own to the jobs it starts; give the cop
 and the board the same one, or put `thor.profile.json` beside `thor.ps1` and they all find it. A bad profile stops every
@@ -292,7 +292,7 @@ Keys: `dir`, `profile`, `mutex`, `gameExe`, `agentMarkers`, `agentHosts`, `human
 | `THOR_AGENT_HOSTS` | — | extra regex on an ancestor's exe name or command line that marks a run as an agent's, beside the built-in hosts (claude, codex, cursor-agent, aider). For a harness that sets no marker |
 | `THOR_HUMAN_HOSTS` | — | extra regex on an ancestor's exe name that marks a run as yours, beside explorer, Windows Terminal, Visual Studio, Rider, VS Code and Cursor |
 | `THOR_SCRATCH` / `-ScratchDir` | — | per-agent folders; the cop drops `THOR_COP.txt` in `<dir>\<who>\` when it stops a run or job, releases a lease or raises the alarm. For all but a stopped run, `<who>` is the `-By` root, so `ci.art0` reads `<dir>\ci\` |
-| `THOR_WEBHOOK_URL` | — | the cop POSTs every lease.log line here as JSON (`at`, `event`, `lease`, `by`, `text`, `line`). Environment only, never a file |
+| `THOR_WEBHOOK_URL` | — | the cop POSTs every lease.log line here as JSON (`at`, `event`, `lease`, `by`, `text`, `line`, and `pid` on `cop-kill` and `strike`). Environment only, never a file. A failed POST turns it off for 1, 2, 4 ... up to 10 minutes; lines in that time are skipped and counted in `sinks.err.log` |
 | `THOR_WEBHOOK_ON` | — | regex on the event: only matching lines go to the webhook (e.g. `^(cop-kill\|strike\|job-)`) |
 | `THOR_JOB_DAYS` | `30` | days a finished job's json and logs are kept; `0` keeps them all |
 | `THOR_MUTEX` | `ThorTraffic` | the base of the named mutexes (`Global\<base>_lease`, `_cop`, `_board`). Everything on one state folder must use the same one; a job carries it to its runner. Change it only to share a lock with another copy of the tool on the same folder |
@@ -330,7 +330,7 @@ covered by the repo's MIT license.
 
 - **Advisory.** Leases only hold if every agent takes them. The cop enforces the GPU rule for `-game`/packaged runs; the
   rest relies on your agents following the rules block (they do, if it's in their prompt).
-- **Windows**, PowerShell 7 or Windows PowerShell 5.1 (the board's shortcut and the MCP server want 7), NVIDIA for the GPU gate (`nvidia-smi`). Without it the gate reports "no reading", timed runs
+- **Windows**, PowerShell 7 or Windows PowerShell 5.1 (the board's shortcut and the MCP server want 7), NVIDIA for the GPU gate (`nvidia-smi`). Without it, or when the card reports a field as `[N/A]`, the gate reports "no reading", timed runs
   wait, and the cop never releases a `gpu` lease.
 - **A timed `gpu` job without `-Quiet` runs on whatever the card is doing.** The only guard is the reminder `submit` prints,
   so put `-Quiet` in your perf scripts.
@@ -353,6 +353,9 @@ covered by the repo's MIT license.
   and all of it goes to whoever runs the endpoint. Filter with `THOR_WEBHOOK_ON`, and point it at something you trust.
 - **`thor_submit` over MCP runs any command it is handed**, the same as `submit`. It's stdio only, so it reaches only agents
   you already start, but give it only to agents you'd let run commands anyway.
+- **The cop spares a run it can't place.** An uncovered `-game` run whose parent chain breaks before an agent or human host
+  (a launcher that exited, an agent's detached background run) is `unknown`, and the cop leaves it alone. Mark your agents'
+  runs with `THOR_AGENT_MARKERS` or `THOR_AGENT_HOSTS` so they are never unknown.
 - **`-NotBefore` needs a dispatch pass.** A job whose time has come starts on the next cop or board pass, or the next submit.
   With neither running, it waits.
 - **The project gate reads one level.** It sees a job's own command and the one script it is or names by an absolute path.
@@ -363,7 +366,7 @@ covered by the repo's MIT license.
 ## Tests
 
 ```powershell
-pwsh .\tests\run-tests.ps1     # about 510 end-to-end checks in a throwaway state folder, about 25 min; no GPU needed
+pwsh .\tests\run-tests.ps1     # the end-to-end checks, in a throwaway state folder, about 25 min; no GPU needed
 ```
 
 `tests\install-tests.ps1` covers the installers and the HUD feed without touching the box: `install-cop.ps1 -Print` and

@@ -79,6 +79,10 @@ try {
     [void](T submit editor -By ci -Exe cmd.exe -ArgList "/c exit 0 & rem $ps1" -Fixture $ubtBox @quiet)
     $j2 = Job (LastId)
     Check 'a script named in the arguments is read too' ([string]$j2.state -eq 'queued' -and [string]$j2.gate -match 'OUTPOST write clashes with build')
+    $script:D = New-Dir 'wrapper-slash'
+    [void](T submit editor -By ci -Exe cmd.exe -ArgList "/c exit 0 & rem $($ps1.Replace('\', '/'))" -Fixture $ubtBox @quiet)
+    $j3 = Job (LastId)
+    Check 'a script named with forward slashes is read too' ([string]$j3.state -eq 'queued' -and [string]$j3.gate -match 'OUTPOST write clashes with build')
 
     # A .py that only names the editor is asking whether it is up: not gated. The same text in a .ps1 is an editor.
     $script:D = New-Dir 'py'

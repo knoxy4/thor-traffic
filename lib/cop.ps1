@@ -12,7 +12,10 @@ function Get-GpuSample {
     $line = & $smi.Source --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1
     $f = @($line -split ',' | ForEach-Object { $_.Trim() })
     if ($f.Count -lt 3) { return $null }
-    [pscustomobject]@{ usedMB = [int]$f[0]; totalMB = [int]$f[1]; util = [int]$f[2] }
+    # A field the card can't report reads [N/A]: that is no reading, not a throw that takes the whole pass down.
+    $used = $f[0] -as [int]; $total = $f[1] -as [int]; $util = $f[2] -as [int]
+    if ($null -eq $used -or $null -eq $total -or $null -eq $util) { return $null }
+    [pscustomobject]@{ usedMB = $used; totalMB = $total; util = $util }
 }
 function Get-Gpu([int]$Samples = 3) {
     $s = @()
@@ -701,9 +704,12 @@ function Cop-Err([string]$Pass, $E) {
 }
 function Run-Hook($H, $Ev) {
     # A hook starts detached and windowless, and inherits none of the cop's handles. The event reaches it only as environment
-    # (THOR_AT, THOR_EVENT, THOR_LEASE, THOR_BY, THOR_TEXT, THOR_LINE), never spliced into its command line.
-    $vars = @($Ev.Keys | ForEach-Object { 'THOR_' + $_.ToUpper() }); $was = @{}
-    foreach ($k in @($Ev.Keys)) { $nm = 'THOR_' + $k.ToUpper(); $was[$nm] = [Environment]::GetEnvironmentVariable($nm); [Environment]::SetEnvironmentVariable($nm, [string]$Ev[$k]) }
+    # (THOR_AT, THOR_EVENT, THOR_LEASE, THOR_BY, THOR_TEXT, THOR_LINE, and THOR_PID on cop-kill and strike), never spliced into its
+    # command line. The webhook url stays out of its environment: it is kept off disk, and a hook may log what it inherits.
+    $vars = @(@($Ev.Keys | ForEach-Object { 'THOR_' + $_.ToUpper() }) + 'THOR_WEBHOOK_URL'); $was = @{}
+    foreach ($nm in $vars) { $was[$nm] = [Environment]::GetEnvironmentVariable($nm) }
+    foreach ($k in @($Ev.Keys)) { [Environment]::SetEnvironmentVariable('THOR_' + $k.ToUpper(), [string]$Ev[$k]) }
+    [Environment]::SetEnvironmentVariable('THOR_WEBHOOK_URL', $null)
     try {
         $sp = @{ FilePath = [string]$H.exe; WindowStyle = 'Hidden' }
         if ([string]$H.args) { $sp.ArgumentList = [string]$H.args }
@@ -712,15 +718,18 @@ function Run-Hook($H, $Ev) {
     finally { foreach ($nm in $vars) { [Environment]::SetEnvironmentVariable($nm, $was[$nm]) } }
 }
 function Post-Hook([string]$Url, $Ev) {
-    # One POST of the whole event as JSON, 3 s at most, so a dead endpoint costs the cop a pass and nothing else. The line carries
-    # command lines and local paths: that is why the url lives in the environment and on no disk.
+    # One POST of the whole event as JSON, 3 s at most; $true when it went. The line carries command lines and local paths: that
+    # is why the url lives in the environment and on no disk.
     try {
         $body = $Utf8.GetBytes(([pscustomobject]$Ev | ConvertTo-Json -Compress))
         $rq = [Net.WebRequest]::Create($Url); $rq.Method = 'POST'; $rq.ContentType = 'application/json'; $rq.Timeout = 3000; $rq.ReadWriteTimeout = 3000
         $st = $rq.GetRequestStream(); try { $st.Write($body, 0, $body.Length) } finally { $st.Close() }
-        $rs = $rq.GetResponse(); $rs.Close()
-    } catch { Sink-Err "webhook: $($_.Exception.Message)" }
+        $rs = $rq.GetResponse(); $rs.Close(); return $true
+    } catch { Sink-Err "webhook: $($_.Exception.Message)"; return $false }
 }
+# A failed POST stops the webhook for the rest of the pass and backs it off 1, 2, 4 ... 10 minutes, so a dead endpoint costs
+# one 3 s timeout, not one per line. Lines that come up while it is off are skipped and counted in sinks.err.log.
+$script:HookDownUntil = [DateTime]::MinValue; $script:HookBackoffMin = 0
 function Sink-Pass {
     # Hands each new lease.log line to the profile's hooks, to $env:THOR_WEBHOOK_URL (filtered by $env:THOR_WEBHOOK_ON, a regex on
     # the event) and, under cop -Toast, to a toast. Only a cop runs it, one at a time. sinks.pos keeps its place across cop restarts;
@@ -734,23 +743,32 @@ function Sink-Pass {
     $pos = if ($raw -match '^\d+$') { [long]$raw } else { -1 }
     if ($pos -lt 0 -or $pos -gt $len) { $pos = $len }
     if ($pos -eq $len) { if ($raw -ne [string]$len) { [IO.File]::WriteAllText($pf, [string]$len) }; return 0 }
-    $buf = New-Object byte[] ([int]($len - $pos)); $got = 0
+    # At most 4 MB a pass: after a long outage the rest comes on the next passes, not in one huge buffer.
+    $buf = New-Object byte[] ([int][Math]::Min($len - $pos, 4MB)); $got = 0
     $fs = [IO.File]::Open($LogFile, 'Open', 'Read', 'ReadWrite')
     try { [void]$fs.Seek($pos, 'Begin'); while ($got -lt $buf.Length) { $r = $fs.Read($buf, $got, $buf.Length - $got); if ($r -le 0) { break }; $got += $r } } finally { $fs.Dispose() }
     $txt = $Utf8.GetString($buf, 0, $got); $cut = $txt.LastIndexOf("`n")
     if ($cut -lt 0) { return 0 }
     $txt = $txt.Substring(0, $cut + 1)
     [IO.File]::WriteAllText($pf, [string]($pos + $Utf8.GetByteCount($txt)))
-    $n = 0; $toasts = @()
+    $n = 0; $toasts = @(); $whUp = [bool]$wh -and [DateTime]::UtcNow -ge $script:HookDownUntil; $skipped = 0
     foreach ($ln in ($txt -split "`r?`n")) {
         if ($ln -notmatch '^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$') { continue }
         $ev = [ordered]@{ at = $Matches[1]; event = $Matches[2]; lease = $Matches[3]; by = $Matches[4]; text = $Matches[5]; line = $ln }
         # cop-kill and strike lines carry the pid before the session: by is the session, and the pid gets its own field.
         if ($ev.event -in @('cop-kill', 'strike') -and $ev.by -match '^\d+$' -and $ev.text -match '^(\S+)\s*(.*)$') { $ev.pid = $ev.by; $ev.by = $Matches[1]; $ev.text = $Matches[2] }
         foreach ($h in $Hooks) { if ($ev.event -match [string]$h.on) { Run-Hook $h $ev; $n++ } }
-        if ($wh -and (-not $env:THOR_WEBHOOK_ON -or $ev.event -match $env:THOR_WEBHOOK_ON)) { Post-Hook $wh $ev; $n++ }
+        if ($wh -and (-not $env:THOR_WEBHOOK_ON -or $ev.event -match $env:THOR_WEBHOOK_ON)) {
+            if (-not $whUp) { $skipped++ }
+            elseif (Post-Hook $wh $ev) { $n++; $script:HookBackoffMin = 0 }
+            else {
+                $whUp = $false; $script:HookBackoffMin = [Math]::Min(10, [Math]::Max(1, 2 * $script:HookBackoffMin))
+                $script:HookDownUntil = [DateTime]::UtcNow.AddMinutes($script:HookBackoffMin)
+            }
+        }
         if ($Toast -and ($ev.event -match '^(cop-kill|strike|lapse|dequeue|dispatch|job-|over-cap|reestimate|reap|idle-warn|park-long|gate-error)' -or $ln -match ' forced')) { $toasts += Short "$($ev.event) $($ev.lease) $($ev.by) $($ev.text)" 160 }
     }
+    if ($skipped) { Sink-Err "webhook: off until $($script:HookDownUntil.ToString('o')) after a failure; skipped $skipped events" }
     if ($toasts.Count) {
         $title = if ($toasts.Count -gt 1) { "THOR traffic: $($toasts.Count) changes" } else { 'THOR traffic' }
         Show-Toast $title @(@($toasts[0]) + @(if ($toasts.Count -gt 1) { ($toasts | Select-Object -Skip 1) -join ' | ' }))

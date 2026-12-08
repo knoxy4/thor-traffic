@@ -193,6 +193,9 @@ def gpu_stream():
                             "power": num(v[4]),
                         },
                     )
+                elif line.strip():
+                    # Driver error text: say so rather than leave the last good reading up as live.
+                    put("gpu", {"err": line.strip()})
         except OSError as e:
             put("gpu", {"err": str(e)})
         time.sleep(5)

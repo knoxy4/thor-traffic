@@ -212,7 +212,7 @@ function Gate-Class([string]$GExe, [string]$GArgs, [string]$GLease) {
         # A wrapper (-Exe x.cmd, -File x.ps1, cmd /c x.bat, python x.py) hides what it runs: read the script it is, or names.
         $wrappers = @()
         if ($GExe -match '(?i)\.(ps1|bat|cmd|py)$') { $wrappers += $GExe }
-        $m = [regex]::Match($GArgs, '(?i)"?([A-Za-z]:\\[^"]+?\.(ps1|bat|cmd|py))"?(\s|$)')
+        $m = [regex]::Match($GArgs, '(?i)"?([A-Za-z]:[\\/][^"]+?\.(ps1|bat|cmd|py))"?(\s|$)')
         if ($m.Success -and -not ($Traits.gate.noScan -and $GExe -match [string]$Traits.gate.noScan)) { $wrappers += $m.Groups[1].Value }
         foreach ($wp in $wrappers) {
             if (-not (Test-Path -LiteralPath $wp -PathType Leaf)) { continue }
