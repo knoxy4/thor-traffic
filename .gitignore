@@ -1,3 +1,4 @@
 demo-state/
 *.log
 wallpaper/hud_token.txt
+__pycache__/

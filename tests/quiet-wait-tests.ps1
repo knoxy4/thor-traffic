@@ -368,7 +368,7 @@ try {
     [void](Until { Test-Path $wpf } 20)
     $hp = Join-Path $Work 'hook-profile.json'
     $hprof = [IO.File]::ReadAllText($sp) | ConvertFrom-Json
-    $hprof | Add-Member -NotePropertyName hooks -NotePropertyValue @([pscustomobject]@{ on = '^(take|release)$'; exe = 'cmd.exe'; args = "/c echo %THOR_EVENT% %THOR_LEASE% %THOR_BY%>> `"$hf`"" })
+    $hprof | Add-Member -NotePropertyName hooks -NotePropertyValue @([pscustomobject]@{ on = '^(take|release)$'; exe = 'cmd.exe'; args = "/c echo %THOR_EVENT% %THOR_LEASE% %THOR_BY% [%THOR_WEBHOOK_URL%]>> `"$hf`"" })
     [IO.File]::WriteAllText($hp, ($hprof | ConvertTo-Json -Depth 6))
     $env:THOR_WEBHOOK_URL = "http://127.0.0.1:$([IO.File]::ReadAllText($wpf).Trim())/hook"; $env:THOR_WEBHOOK_ON = '^take$'
     function HC { TL cop -Once -ReapAfterMin 0 -ProfilePath $hp | Out-Null }
@@ -383,6 +383,15 @@ try {
         HC; Start-Sleep 2
         Check 'sinks: a line goes out once' (([regex]::Matches((Get-Content $hf -Raw), 'take gpu hk')).Count -eq 1 -and ([regex]::Matches((Get-Content $wf -Raw), '"event":"take"')).Count -eq 1)
         Check 'sinks: THOR_WEBHOOK_ON filters the webhook' ((Get-Content $wf -Raw) -notmatch '"event":"release"')
+        Check 'sinks: a hook never sees the webhook url' ((Get-Content $hf -Raw) -match '\[%THOR_WEBHOOK_URL%\]' -and (Get-Content $hf -Raw) -notmatch '127\.0\.0\.1')
+        # A dead endpoint fails once a pass; the rest of the pass's lines are skipped and counted, not each given 3 s.
+        $env:THOR_WEBHOOK_URL = 'http://127.0.0.1:1/hook'; $env:THOR_WEBHOOK_ON = $null
+        $ef = Join-Path $D 'sinks.err.log'; Remove-Item $ef -Force -ErrorAction SilentlyContinue
+        foreach ($k in 1..3) { TL take gpu -By dead$k -EstMin 5 | Out-Null; TL release gpu -By dead$k | Out-Null }
+        $sw = [Diagnostics.Stopwatch]::StartNew(); HC; $sw.Stop()
+        $el = if (Test-Path $ef) { Get-Content $ef -Raw } else { '' }
+        $script:out = "$el (pass took $([int]$sw.Elapsed.TotalSeconds) s)"
+        Check 'sinks: a dead webhook fails once a pass and skips the rest' (([regex]::Matches($el, 'webhook: (?!off until)')).Count -eq 1 -and $el -match 'webhook: off until \S+ after a failure; skipped \d+ events')
         $bp = Join-Path $Work 'bad-hook-profile.json'
         $hprof | Add-Member -NotePropertyName webhook -NotePropertyValue 'http://example.invalid/x'
         [IO.File]::WriteAllText($bp, ($hprof | ConvertTo-Json -Depth 6))

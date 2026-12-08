@@ -162,9 +162,10 @@
 # -Frame prints one coloured frame and exits (docs, CI). -Fixture replays fake processes and GPU readings (demo, tests).
 #
 # Sinks. The cop hands every new lease.log line to the profile's hooks (each { on, exe, args }: exe starts detached, with the
-# event in THOR_AT, THOR_EVENT, THOR_LEASE, THOR_BY, THOR_TEXT and THOR_LINE), to $env:THOR_WEBHOOK_URL as a JSON POST (only
-# events matching $env:THOR_WEBHOOK_ON, if set; the url is never read from a file), and with cop -Toast to a Windows toast.
-# <Dir>\sinks.pos keeps its place; failures go to <Dir>\sinks.err.log.
+# event in THOR_AT, THOR_EVENT, THOR_LEASE, THOR_BY, THOR_TEXT and THOR_LINE, plus THOR_PID on cop-kill and strike), to
+# $env:THOR_WEBHOOK_URL as a JSON POST (only events matching $env:THOR_WEBHOOK_ON, if set; the url is never read from a file and
+# never handed to a hook), and with cop -Toast to a Windows toast. A failed POST turns the webhook off for 1, 2, 4 ... 10 minutes;
+# lines in that time are skipped. <Dir>\sinks.pos keeps its place, 4 MB of new log a pass at most; failures go to <Dir>\sinks.err.log.
 #
 # Profiles. The leases and the process kinds are a table, and the one built in is the Unreal preset. A profile file replaces it:
 # -ProfilePath <file>, else $env:THOR_PROFILE, else thor.profile.json beside this script; the word builtin as either forces the
@@ -325,7 +326,8 @@ $DefaultMin = @{}; foreach ($n in $Names) { $DefaultMin[$n] = $Traits.leases[$n]
 $LeaseDir = Join-Path $Dir 'leases'
 $QueueDir = Join-Path $Dir 'queue'
 $JobDir = Join-Path $Dir 'jobs'; $JobWaitMin = 240
-$JobKeepDays = 30; if ($env:THOR_JOB_DAYS -as [double]) { $JobKeepDays = [double]$env:THOR_JOB_DAYS }
+# 0 is a real value (keep them all), so test for a number, not for truth.
+$JobKeepDays = 30; $jd = ([string]$env:THOR_JOB_DAYS).Trim(); if ($jd -ne '' -and $null -ne ($jd -as [double])) { $JobKeepDays = [double]$jd }
 $CheckMaxMin = 10; $CheckMinMin = 1; $GraceMin = 5; $OverrunMin = 5; $CapPadMin = 5; $LaneBreakOn = $false
 $LogFile = Join-Path $Dir 'lease.log'
 $Utf8 = New-Object Text.UTF8Encoding $false

@@ -270,6 +270,19 @@ try {
     Check 'prune: an old finished job and its logs go' (-not (Test-Path (Join-Path $jd 'old-done.json')) -and -not (Test-Path (Join-Path $jd 'old-done.out.log')))
     Check 'prune: an old unfinished job and a fresh one stay' ((Test-Path (Join-Path $jd 'old-run.json')) -and (Test-Path (Join-Path $jd 'new-done.json')))
     Check 'prune: it is logged' ((Get-Content (Join-Path $D 'lease.log') -Raw) -match 'prune jobs - 1 finished jobs older than 30 days')
+    # THOR_JOB_DAYS=0 keeps them all (0 is falsy, so a truth test once fell back to 30)
+    $fp = Join-Path $jd 'old-keep.json'; [IO.File]::WriteAllText($fp, (@{ id = 'old-keep'; state = 'done' } | ConvertTo-Json)); (Get-Item $fp).LastWriteTime = $old
+    Remove-Item (Join-Path $jd '.pruned') -Force -ErrorAction SilentlyContinue
+    $env:THOR_JOB_DAYS = '0'
+    try { [void](T submit build -By ci -Exe cmd.exe -ArgList '/c exit 0' -For 'prune pass, keep all' -EstMin 1 -NoQuiet); [void](Wait-Job (LastId) @('done', 'failed')) }
+    finally { $env:THOR_JOB_DAYS = $null }
+    Check 'prune: THOR_JOB_DAYS=0 keeps an old finished job' (Test-Path $fp)
+    # --- a GPU field nvidia-smi can't report ([N/A]) is no reading, not a crash
+    $fakeSmi = Join-Path $Work 'fake-smi'; New-Item -ItemType Directory -Force $fakeSmi | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fakeSmi 'nvidia-smi.cmd'), "@echo 1000, 12288, [N/A]`r`n")
+    $pathWas = $env:PATH; $env:PATH = "$fakeSmi;$env:PATH"
+    try { $rc = T status } finally { $env:PATH = $pathWas }
+    Check 'gpu: an [N/A] field reads as no reading' ($rc -in @(0, 2) -and $script:out -match 'no nvidia-smi reading' -and $script:out -notmatch 'Cannot convert')
     # --- lease.log rolls to lease.<yyyyMM>.log once its first line is from an earlier month
     $lf = Join-Path $D 'lease.log'; $was = [IO.File]::ReadAllText($lf); $om = (Get-Date).AddMonths(-2)
     [IO.File]::WriteAllText($lf, $om.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') + " take gpu oldtimer`r`n" + $was)
