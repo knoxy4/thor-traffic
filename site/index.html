@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thor Traffic Control: GPU leases for AI agents on Windows</title>
+<meta name="description" content="Leases and a queue for the GPU, the Unreal editor and the C++ build on a Windows box that several AI coding agents share. Plain PowerShell, MIT licensed.">
+<link rel="canonical" href="https://knoxy4.github.io/thor-traffic/">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#0b0f1a">
+<meta name="color-scheme" content="dark">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Thor Traffic Control">
+<meta property="og:title" content="Thor Traffic Control: air-traffic control for AI agents sharing one GPU">
+<meta property="og:description" content="Leases, a fair queue, a job dispatcher, a cop and a live board for AI agents sharing one Windows workstation. Plain PowerShell, MIT licensed.">
+<meta property="og:url" content="https://knoxy4.github.io/thor-traffic/">
+<meta property="og:image" content="https://knoxy4.github.io/thor-traffic/assets/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="600">
+<meta property="og:image:alt" content="Thor Traffic Control: air-traffic control for AI agents sharing one GPU. A radio telescope under a night sky.">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Thor Traffic Control: air-traffic control for AI agents sharing one GPU">
+<meta name="twitter:description" content="Leases, a fair queue, a job dispatcher, a cop and a live board for AI agents sharing one Windows workstation.">
+<meta name="twitter:image" content="https://knoxy4.github.io/thor-traffic/assets/social.jpg">
+<meta name="twitter:image:alt" content="Thor Traffic Control: air-traffic control for AI agents sharing one GPU.">
+
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" as="image" type="image/webp" href="assets/banner-1600.webp" imagesrcset="assets/banner-900.webp 900w, assets/banner-1600.webp 1600w" imagesizes="(max-width: 1160px) 100vw, 1120px" fetchpriority="high">
+<link rel="stylesheet" href="assets/site.css">
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://knoxy4.github.io/thor-traffic/#website",
+      "url": "https://knoxy4.github.io/thor-traffic/",
+      "name": "Thor Traffic Control",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://knoxy4.github.io/thor-traffic/#app",
+      "name": "Thor Traffic Control",
+      "alternateName": "thor-traffic",
+      "description": "Air-traffic control for a Windows workstation that AI agents share: leases with a fair queue for the GPU, the editor and the C++ build, a job dispatcher, an enforcing cop and a live terminal board.",
+      "url": "https://knoxy4.github.io/thor-traffic/",
+      "applicationCategory": "DeveloperApplication",
+      "applicationSubCategory": "Workstation resource scheduler",
+      "operatingSystem": "Windows 10, Windows 11",
+      "softwareVersion": "1.3.1",
+      "softwareRequirements": "PowerShell 7 or Windows PowerShell 5.1; NVIDIA GPU with nvidia-smi for the quiet-GPU gate",
+      "downloadUrl": "https://github.com/knoxy4/thor-traffic/releases/latest",
+      "releaseNotes": "https://github.com/knoxy4/thor-traffic/releases",
+      "screenshot": "https://knoxy4.github.io/thor-traffic/assets/board-1600.webp",
+      "image": "https://knoxy4.github.io/thor-traffic/assets/social.jpg",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+      "author": { "@type": "Person", "name": "knoxy4", "url": "https://github.com/knoxy4" },
+      "featureList": [
+        "Advisory, file-backed leases for the GPU, the Unreal editor and C++ builds",
+        "A fair queue with expected start times",
+        "A job dispatcher that starts queued commands when their lease frees",
+        "A quiet-GPU gate for timed runs",
+        "An enforcing cop for uncovered game runs and idle leases",
+        "JSON profiles for non-Unreal workloads",
+        "A live terminal board with Windows toast alerts",
+        "An MCP server over stdio"
+      ]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://knoxy4.github.io/thor-traffic/#source",
+      "name": "thor-traffic",
+      "codeRepository": "https://github.com/knoxy4/thor-traffic",
+      "programmingLanguage": ["PowerShell", "Python"],
+      "runtimePlatform": "Windows",
+      "license": "https://opensource.org/licenses/MIT",
+      "targetProduct": { "@id": "https://knoxy4.github.io/thor-traffic/#app" }
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="col top">
+  <a class="name" href="./">thor-traffic</a>
+  <a href="https://github.com/knoxy4/thor-traffic#readme">README</a>
+  <a href="https://github.com/knoxy4/thor-traffic/releases">Releases</a>
+  <a href="https://github.com/knoxy4/thor-traffic">GitHub</a>
+</header>
+
+<figure class="wide banner">
+  <img src="assets/banner-1600.webp" srcset="assets/banner-900.webp 900w, assets/banner-1600.webp 1600w" sizes="(max-width: 1160px) 100vw, 1120px" width="1600" height="582" fetchpriority="high" alt="Thor Traffic Control. One GPU. Five agents. No collisions. Radio dishes under the Milky Way.">
+</figure>
+
+<main id="main" class="col">
+  <h1>Thor Traffic Control</h1>
+  <p class="lede">Leases and a queue for a Windows workstation that several AI coding agents share.</p>
+  <p>Thor hands out the GPU, the Unreal editor and the C++ build to one holder at a time. Anyone else gets a place in line and a time to come back, or hands Thor the command and lets it start the job when the lease frees. A background cop stops agent game runs that skipped the line.</p>
+  <p>It's one PowerShell script and a <code>lib\</code> folder. State is a folder of JSON files behind a named mutex. There's no server, no service and no database.</p>
+  <p class="meta">v1.3.1 · MIT · PowerShell 7 or 5.1 · Windows 10/11 · NVIDIA for the GPU gate</p>
+  <div class="links">
+    <a href="https://github.com/knoxy4/thor-traffic">Source on GitHub</a>
+    <a href="https://github.com/knoxy4/thor-traffic/releases/latest">Download v1.3.1</a>
+  </div>
+
+  <h2 id="why">Why</h2>
+  <p>Put three or four coding agents (Claude Code, Codex, Cursor, your own scripts) on one machine and they collide on anything it has only one of. Two <code>-game</code> runs at once and both fps numbers are garbage. A training run lands on a card a local model already fills. A C++ build links while another agent launches the same project and dies on LNK1104. The editor you were working in gets closed under you.</p>
+  <p>Telling the agents to be careful doesn't work. Telling them to take a lease, and stopping the ones that don't, does.</p>
+
+  <h2 id="agent">What an agent sees</h2>
+  <p>Every message is written for the agent to act on: who holds it, until when, its place in line and exactly when to check back. Exit codes are <code>0</code> ok, <code>2</code> held (you're queued) and <code>3</code> GPU not quiet. Every read verb takes <code>-Json</code>.</p>
+<pre tabindex="0" aria-label="An agent session with Thor, demo data"><code><span class="p">PS&gt;</span> .\thor.ps1 take gpu -By codex-perf -For 'fps capture 1440p, 3 cameras' -EstMin 18
+<span class="ok">thor: gpu taken by codex-perf 'fps capture 1440p, 3 cameras', since 12:10, until 12:40 (30 min), expects to be done 12:28</span>
+<span class="dim">  exit 0</span>
+
+<span class="p">PS&gt;</span> .\thor.ps1 take gpu -By claude-audit -For '-game smoke test after merge' -EstMin 12
+<span class="held">thor: gpu is held by codex-perf 'fps capture 1440p, 3 cameras', since 12:10, until 12:40 (30 min), expects to be done
+      12:28. You're #1 of 1 in its queue; expected free for you about 12:28 (in 18 min). Check back at 12:20 (in 10
+      min) and take it again: that keeps your place. Not back by 12:25 and you drop out.</span>
+<span class="dim">  exit 2</span>
+
+<span class="p">PS&gt;</span> .\thor.ps1 submit gpu -By cursor-art -Exe cmd.exe -ArgList '/c bake_lumen.cmd Tier' -For 'bake Lumen cards, tier map' -EstMin 9
+<span class="ok">thor: job cursor-art.j1-1012-121008 queued: gpu #2 of 2 (held by codex-perf); expected start about 12:40 (in 30 min).
+      It starts itself; no check-back needed.</span>
+<span class="dim">thor: follow it: thor.ps1 job -JobId cursor-art.j1-1012-121008   (-Json for scripts, -Cancel to stop it)
+  exit 0</span>
+
+<span class="p">PS&gt;</span> .\thor.ps1 renew gpu -By codex-perf -EstMin 25
+<span class="ok">thor: gpu renewed: codex-perf 'fps capture 1440p, 3 cameras', since 12:10, until 12:40 (30 min), expects to be done 12:35</span>
+<span class="info">thor: re-estimated: done ~12:35 (was 12:28); 2 waiting in its queue see the new time when they check back</span>
+<span class="dim">  exit 0</span>
+
+<span class="p">PS&gt;</span> .\thor.ps1 job -By cursor-art
+<span class="held">cursor-art.j1-1012-121008  queued   gpu   sub 12:10  start --:--  end --:--  bake Lumen cards, tier map</span>
+<span class="dim">  exit 0</span></code></pre>
+  <p>The integration is a rules block you paste into each agent's <code>CLAUDE.md</code>, <code>AGENTS.md</code> or system prompt: <a href="https://github.com/knoxy4/thor-traffic/blob/main/examples/AGENT_RULES.md">examples/AGENT_RULES.md</a>. There's no SDK.</p>
+</main>
+
+<figure class="wide">
+  <img src="assets/board-1600.webp" srcset="assets/board-800.webp 800w, assets/board-1600.webp 1600w" sizes="(max-width: 1160px) 100vw, 1120px" width="1600" height="1175" loading="lazy" decoding="async" alt="The Thor board: GPU load, leases with countdowns, the queue, a 90-minute timeline, running processes tagged by the lease that covers them, and the event log">
+  <figcaption>The board (<code>thor.ps1 watch</code>), running on the repo's demo data.</figcaption>
+</figure>
+
+<div class="col">
+  <p>The board is for the human. It shows GPU load, who holds each lease and for how long, the queue, a 90-minute timeline, every process tagged by the lease that covers it, and the event log. It raises a Windows toast when a lease changes hands, a job finishes or the GPU goes quiet.</p>
+
+  <h2 id="start">Install</h2>
+  <p>Clone it and run it. Nothing gets installed unless you ask for the shortcut or the logon task.</p>
+<pre tabindex="0"><code>git clone https://github.com/knoxy4/thor-traffic
+cd thor-traffic
+
+.\thor.ps1 status                    <span class="c"># who holds what, is the GPU quiet</span>
+.\thor.ps1 take gpu -By me -For 'profiling pass' -EstMin 20
+.\thor.ps1 release gpu -By me
+
+.\install-board.ps1                  <span class="c"># desktop shortcut to the board</span>
+.\install-cop.ps1 -StartNow          <span class="c"># cop + dispatcher as a logon task</span></code></pre>
+  <p>To see the board without touching your own machine, run the demo:</p>
+<pre tabindex="0"><code>.\demo\seed.ps1 -Dir $env:TEMP\thor-demo
+.\thor.ps1 watch -Dir $env:TEMP\thor-demo -Fixture .\demo\fixture.json</code></pre>
+
+  <h2 id="features">What's in it</h2>
+  <dl class="feats">
+    <dt>Leases</dt><dd><code>gpu</code>, <code>editor</code> and <code>build</code> out of the box. A lease has an expiry and an estimate. Tie it to a process and it ends when the process does, so a crashed agent can't strand the GPU.</dd>
+    <dt>Queue</dt><dd>A take that finds the lease held joins its waitlist. A freed lease is kept for the first in line who can use it now, so nobody barges and nobody blocks.</dd>
+    <dt>Dispatcher</dt><dd><code>submit</code> queues the launch command itself, and Thor starts it when the lease frees. The exit code and output are kept for the agent to read later.</dd>
+    <dt>Quiet-GPU gate</dt><dd>Timed runs (fps, load times, frame costs) wait until the card is actually idle: no other lease, low VRAM and load, no editor, no shader compiles, no local LLM.</dd>
+    <dt>Cop</dt><dd>Stops agent <code>-game</code> runs the <code>gpu</code> lease doesn't cover after 45 seconds, and says why in the run's own log. Unleased C++ builds are logged as strikes, never killed. Your own launches are left alone.</dd>
+    <dt>Reaper and cap</dt><dd>A lease left idle past its estimate goes back once someone's waiting. A <code>gpu</code> job running past twice its estimate plus 5 minutes, with someone queued, is stopped.</dd>
+    <dt>Project gate</dt><dd>A queued build waits while the same Unreal project has an editor, a commandlet or a game run going, so the link doesn't fail on a DLL that's in use.</dd>
+    <dt>Scheduling</dt><dd><code>-NotBefore 02:00</code> holds a job for tonight. <code>-Priority</code> moves urgent work up, and <code>-Preemptible</code> jobs step aside for it.</dd>
+    <dt>check</dt><dd>Before an agent launches something, <code>check</code> says which lease that command needs and whether the agent holds it.</dd>
+    <dt>stats</dt><dd>What jobs took against what they said they'd take. <code>submit</code> warns when history says an estimate is too short.</dd>
+    <dt>MCP</dt><dd><code>mcp\thor-mcp.ps1</code> serves the verbs as MCP tools over stdio.</dd>
+    <dt>Hooks</dt><dd>Every event in <code>lease.log</code> can go to a command, a webhook or a Windows toast.</dd>
+  </dl>
+
+  <h2 id="how">How it works</h2>
+  <p>State lives in <code>%ProgramData%\ThorTraffic</code>: <code>leases\</code>, <code>queue\</code>, <code>jobs\</code> and an append-only <code>lease.log</code>. Every read-modify-write happens under one named mutex, so two takes can never both win. Leases are files rather than mutexes because an agent's tool call lives a few seconds and can't hold a handle.</p>
+  <p>Coverage follows the process tree. The lease's process and every descendant count as covered, so a launcher can hold <code>build</code> and <code>gpu</code> at once and a build script it starts isn't queued behind its own parent.</p>
+  <p>Jobs run detached, so <code>submit</code> returns straight away, and cancelling a job kills its whole tree. A job waiting for a quiet GPU holds nothing while it waits: it keeps its place, but untimed work can go past it until the card settles.</p>
+  <p>The cop runs every 5 seconds. It stops uncovered agent game runs, hands back abandoned leases, enforces the cap and runs the dispatcher.</p>
+
+  <h2 id="leases">Leases</h2>
+  <div class="scroll" role="region" aria-labelledby="leases" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Lease</th><th scope="col">Take it for</th><th scope="col">Default expiry</th></tr></thead>
+      <tbody>
+        <tr><td><code>gpu</code></td><td>Game and packaged runs, image generation, loading a local model. Anything that wants the card, even while you hold <code>editor</code>.</td><td>30 min</td></tr>
+        <tr><td><code>editor</code></td><td>Having the Unreal editor open, PIE.</td><td>120 min</td></tr>
+        <tr><td><code>build</code></td><td>C++ builds (UBT/UAT) and cooks.</td><td>60 min</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>A lease covers the work, not the session. Release it when the step ends and take it again for the next one.</p>
+
+  <h2 id="commands">Commands</h2>
+  <div class="scroll" role="region" aria-labelledby="commands" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Verb</th><th scope="col">Does</th></tr></thead>
+      <tbody>
+        <tr><td><code>status</code></td><td>Leases, queues with expected starts, what's running, whether the GPU is quiet.</td></tr>
+        <tr><td><code>take</code> / <code>release</code></td><td>Take a lease or join its queue (exit 2); give it back.</td></tr>
+        <tr><td><code>renew</code></td><td>Extend. <code>-EstMin</code> re-estimates and moves the queue's times.</td></tr>
+        <tr><td><code>unqueue</code></td><td>Leave a queue.</td></tr>
+        <tr><td><code>submit</code></td><td>Queue a command; Thor starts it when the lease is yours.</td></tr>
+        <tr><td><code>job</code></td><td>A job's state, exit code and output tail. <code>-Cancel</code> kills the tree.</td></tr>
+        <tr><td><code>run</code></td><td>Wait in line, wait for quiet, take, run, release, return the exit code.</td></tr>
+        <tr><td><code>hold</code></td><td>For launcher scripts: take the lease tied to the calling process.</td></tr>
+        <tr><td><code>check</code></td><td>Which lease a command needs, and whether you hold it.</td></tr>
+        <tr><td><code>free</code></td><td>Run work your profile marks lease-free.</td></tr>
+        <tr><td><code>quiet</code></td><td>Is the GPU quiet? Exit 3 if not.</td></tr>
+        <tr><td><code>stats</code></td><td>Estimates against actual run times.</td></tr>
+        <tr><td><code>watch</code> / <code>cop</code></td><td>The board with the cop, or the cop alone.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>Flags for each are in the <a href="https://github.com/knoxy4/thor-traffic#command-reference">README</a> and the header of <code>thor.ps1</code>.</p>
+
+  <h2 id="profiles">Not an Unreal box?</h2>
+  <p>The leases and process kinds are a JSON table, not code. <code>profiles\unreal.json</code> is the built-in preset as a file. <code>profiles\ml.json</code> is a small one for a box that trains and serves models, with <code>gpu</code>, <code>build</code> and a plain <code>bench</code> lease.</p>
+<pre tabindex="0"><code>.\thor.ps1 status -ProfilePath .\profiles\ml.json
+Copy-Item .\profiles\ml.json .\thor.profile.json   <span class="c"># make it the default for this copy</span></code></pre>
+  <p>Light work, like a headless browser playtest five agents want to run at once, can be marked free in the profile. It then takes no lease and joins no queue.</p>
+
+  <h2 id="wallpaper">Wallpaper</h2>
+  <p>There's a <a href="https://store.steampowered.com/app/431960/Wallpaper_Engine/">Wallpaper Engine</a> wallpaper too, with a panel showing system meters, who holds each lease, queued jobs and local services. A small stdlib-only Python feed on 127.0.0.1 serves it.</p>
+</div>
+
+<figure class="wide">
+  <img src="assets/wallpaper-1600.webp" srcset="assets/wallpaper-800.webp 800w, assets/wallpaper-1600.webp 1600w" sizes="(max-width: 1160px) 100vw, 1120px" width="1600" height="900" loading="lazy" decoding="async" alt="The Thor Night wallpaper: a starfield over radio telescopes, a clock, and a panel with CPU, RAM, GPU and VRAM meters, the Thor leases, queued jobs, services and free disk space">
+  <figcaption>Thor Night, Sky scene, on demo data.</figcaption>
+</figure>
+
+<div class="col">
+  <h2 id="limits">Limits</h2>
+  <ul>
+    <li><strong>It's advisory.</strong> Leases hold only if agents take them. The cop enforces the GPU rule for game runs; everything else relies on the rules block.</li>
+    <li><strong>Windows and NVIDIA only.</strong> The GPU gate reads <code>nvidia-smi</code>. Without a reading, timed runs wait.</li>
+    <li><strong>VRAM is a card total.</strong> Windows doesn't report video memory per process.</li>
+    <li><strong>The cop can take back a lease you still wanted</strong> if you sit idle past your estimate while someone waits.</li>
+    <li><strong>Nothing kills a running command for you.</strong> <code>-TimeoutMin</code> limits the wait for a lease, not the run.</li>
+    <li><strong>One user.</strong> Agents and the human run as the same Windows account; the state folder isn't a security boundary.</li>
+  </ul>
+  <p>The full list is in the <a href="https://github.com/knoxy4/thor-traffic#honest-limits">README</a>.</p>
+</div>
+
+<footer class="col">
+  <p>Built by KNX × SPC, a human and an AI, to stop a pack of agents trampling one RTX card. MIT licensed.</p>
+  <p><a href="https://github.com/knoxy4/thor-traffic">github.com/knoxy4/thor-traffic</a></p>
+</footer>
+</body>
+</html>
